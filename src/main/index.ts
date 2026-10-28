@@ -34,6 +34,7 @@ import { normalizeObservation, type Observation } from './tracking/events'
 import { IntegrationManager, integrationAssets } from './tracking/integrations'
 import { TelegramService } from './telegram/service'
 import { TelegramStorage } from './telegram/storage'
+import { MemoryService } from './memory/service'
 import { ProfileSettings } from './settings'
 import { SessionNotifications } from './notifications'
 import { performSessionAction } from './session-actions'
@@ -83,6 +84,7 @@ let integrations: IntegrationManager | null = null
 let settings: ProfileSettings | null = null
 let notifications: SessionNotifications | null = null
 let telegram: TelegramService | null = null
+let memory: MemoryService | null = null
 let lastDetection = 0
 let expiryTimer: ReturnType<typeof setInterval> | null = null
 let stopWake: (() => void) | null = null
@@ -731,6 +733,55 @@ if (!app.requestSingleInstanceLock()) {
           return operation(args[0])
         })
       }
+      ipcMain.handle(IPC.memory, async (event, ...args: unknown[]) => {
+        trustedRequest(event, true)
+        if (!memory) throw new Error('Memory is unavailable. Restart Buddy to reconnect.')
+        const [operation, value] = args
+        if (operation === 'projects' && args.length === 1) return memory.call('projects')
+        if (operation === 'addProject' && args.length === 1) {
+          const result = await dialog.showOpenDialog(dashboard!, {
+            title: 'Choose a project for memory',
+            properties: ['openDirectory'],
+          })
+          if (result.canceled || !result.filePaths[0]) return null
+          const project = await memory.call('addProject', result.filePaths[0])
+          await memory.refreshCapture()
+          return project
+        }
+        if (args.length !== 2) throw new Error('Invalid memory operation.')
+        switch (operation) {
+          case 'search':
+            return memory.call('search', value)
+          case 'read':
+            return memory.call('read', value)
+          case 'save':
+            return memory.call('save', value)
+          case 'forget':
+            return memory.call('forget', value)
+          case 'configure':
+            await memory.call('configure', value)
+            await memory.refreshCapture()
+            return
+          case 'removeProject':
+            await memory.revoke(value)
+            await memory.call('removeProject', value)
+            await memory.refreshCapture()
+            return
+          case 'copyAgentConfig':
+            clipboard.writeText(
+              await memory.agentConfig(
+                value,
+                process.execPath,
+                join(mainDirectory, 'memory-mcp.js'),
+              ),
+            )
+            return
+          case 'revokeAgentAccess':
+            return memory.revoke(value)
+          default:
+            throw new Error('Invalid memory operation.')
+        }
+      })
       ipcMain.handle(IPC.respondToRequest, async (event, ...args: unknown[]) => {
         trustedRequest(event)
         if (args.length !== 2 || !requests || !snapshot.tracking.available)
@@ -763,6 +814,28 @@ if (!app.requestSingleInstanceLock()) {
       installTray()
       const profile = app.getPath('userData')
       settings = new ProfileSettings(join(profile, 'settings.json'))
+      try {
+        memory = new MemoryService(
+          profile,
+          new URL('./memory-worker.js', import.meta.url),
+          (id) => store?.get(`claude-code:${id}`)?.name ?? null,
+        )
+        await memory.start()
+      } catch {
+        console.error('Project memory could not start; session tracking remains available.')
+        void memory?.dispose().catch(() => {})
+        memory = null
+      }
+      let memoryClosing = false
+      app.on('before-quit', (event) => {
+        if (!memory || memoryClosing) return
+        event.preventDefault()
+        memoryClosing = true
+        void memory
+          .dispose()
+          .catch(() => {})
+          .finally(() => app.quit())
+      })
       overlay.start()
       notifications = new SessionNotifications(
         () => settings?.desktopNotifications ?? true,

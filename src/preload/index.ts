@@ -3,6 +3,18 @@ import { DASHBOARD_ROUTES, IPC } from '../shared/contracts'
 import type { BuddyAPI, DashboardRoute } from '../shared/contracts'
 
 const api: BuddyAPI = {
+  memory: {
+    projects: () => ipcRenderer.invoke(IPC.memory, 'projects'),
+    addProject: () => ipcRenderer.invoke(IPC.memory, 'addProject'),
+    search: (value) => ipcRenderer.invoke(IPC.memory, 'search', value),
+    read: (value) => ipcRenderer.invoke(IPC.memory, 'read', value),
+    save: (value) => ipcRenderer.invoke(IPC.memory, 'save', value),
+    forget: (value) => ipcRenderer.invoke(IPC.memory, 'forget', value),
+    configure: (value) => ipcRenderer.invoke(IPC.memory, 'configure', value),
+    removeProject: (value) => ipcRenderer.invoke(IPC.memory, 'removeProject', value),
+    copyAgentConfig: (value) => ipcRenderer.invoke(IPC.memory, 'copyAgentConfig', value),
+    revokeAgentAccess: (value) => ipcRenderer.invoke(IPC.memory, 'revokeAgentAccess', value),
+  },
   connectTelegram: (token) => ipcRenderer.invoke(IPC.telegramConnect, token),
   pairTelegram: () => ipcRenderer.invoke(IPC.telegramPair),
   copyTelegramPairingLink: (url) => ipcRenderer.invoke(IPC.telegramCopyPairingLink, url),

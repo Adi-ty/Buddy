@@ -8,10 +8,12 @@ export function ConfirmDialog({
   pending,
   onConfirm,
   onCancel,
+  actionVariant = 'danger',
 }: {
   title: string
   children: React.ReactNode
   action: string
+  actionVariant?: 'danger' | 'default'
   pending: boolean
   onConfirm: () => void
   onCancel: () => void
@@ -42,7 +44,7 @@ export function ConfirmDialog({
         <Button autoFocus size="sm" variant="outline" disabled={pending} onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="sm" variant="danger" disabled={pending} onClick={onConfirm}>
+        <Button size="sm" variant={actionVariant} disabled={pending} onClick={onConfirm}>
           {pending ? 'Working…' : action}
         </Button>
       </div>

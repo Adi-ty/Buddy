@@ -304,7 +304,10 @@ export class IntegrationManager {
     const integrationDirectory = join(this.profile, 'integrations')
     mkdirSync(integrationDirectory, { recursive: true, mode: 0o700 })
     const reporter = readFileSync(join(this.bundled, 'reporter.mjs'), 'utf8')
-    const assets: Record<string, string> = { 'reporter.mjs': reporter }
+    const assets: Record<string, string> = {
+      'reporter.mjs': reporter,
+      'memory-capture.mjs': readFileSync(join(this.bundled, 'memory-capture.mjs'), 'utf8'),
+    }
     for (const name of [
       'control-client.mjs',
       'control-hook.mjs',

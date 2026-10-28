@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
+import { captureMemory } from './memory-capture.mjs'
 
 // Correlates a tool call across hook events without sending its input.
 export function inputDigest(tool, input) {
@@ -107,44 +108,52 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.stdin.on('end', async () => {
     try {
       const p = JSON.parse(input)
-      await report(process.argv[3], {
-        ...(p.tool_use_id &&
-        [
-          'PreToolUse',
-          'PostToolUse',
-          'PostToolUseFailure',
-          'PermissionRequest',
-          'PermissionDenied',
-        ].includes(p.hook_event_name)
-          ? {
-              id: createHash('sha256')
-                .update(
-                  JSON.stringify([process.argv[2], p.session_id, p.hook_event_name, p.tool_use_id]),
-                )
-                .digest('hex'),
-            }
-          : {}),
-        harness: process.argv[2],
-        at: started,
-        event: p.hook_event_name,
-        sessionId: p.session_id,
-        agentId: p.agent_id,
-        cwd: p.cwd,
-        turnId: p.turn_id,
-        tool: p.tool_name,
-        requestId: p.tool_use_id,
-        inputDigest:
-          process.argv[2] === 'claude-code' && p.hook_event_name === 'PreToolUse'
-            ? inputDigest(p.tool_name, p.tool_input)
-            : undefined,
-        notificationType: p.notification_type,
-        toolFailed:
-          p.hook_event_name === 'PostToolUse' &&
-          (p.tool_response?.isError === true ||
-            p.tool_response?.is_error === true ||
-            (Number.isInteger(p.tool_response?.exit_code) && p.tool_response.exit_code !== 0)),
-        interrupted: p.is_interrupt === true || p.tool_response?.interrupted === true,
-      })
+      await Promise.all([
+        captureMemory(process.argv[3], process.argv[2], p, started),
+        report(process.argv[3], {
+          ...(p.tool_use_id &&
+          [
+            'PreToolUse',
+            'PostToolUse',
+            'PostToolUseFailure',
+            'PermissionRequest',
+            'PermissionDenied',
+          ].includes(p.hook_event_name)
+            ? {
+                id: createHash('sha256')
+                  .update(
+                    JSON.stringify([
+                      process.argv[2],
+                      p.session_id,
+                      p.hook_event_name,
+                      p.tool_use_id,
+                    ]),
+                  )
+                  .digest('hex'),
+              }
+            : {}),
+          harness: process.argv[2],
+          at: started,
+          event: p.hook_event_name,
+          sessionId: p.session_id,
+          agentId: p.agent_id,
+          cwd: p.cwd,
+          turnId: p.turn_id,
+          tool: p.tool_name,
+          requestId: p.tool_use_id,
+          inputDigest:
+            process.argv[2] === 'claude-code' && p.hook_event_name === 'PreToolUse'
+              ? inputDigest(p.tool_name, p.tool_input)
+              : undefined,
+          notificationType: p.notification_type,
+          toolFailed:
+            p.hook_event_name === 'PostToolUse' &&
+            (p.tool_response?.isError === true ||
+              p.tool_response?.is_error === true ||
+              (Number.isInteger(p.tool_response?.exit_code) && p.tool_response.exit_code !== 0)),
+          interrupted: p.is_interrupt === true || p.tool_response?.interrupted === true,
+        }),
+      ])
     } catch {
       /* Observation is best effort. */
     }

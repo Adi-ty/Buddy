@@ -1573,6 +1573,18 @@ async function verify() {
     })
   await until(async () => !(await snapshot(dashboard)).overlay.visible, 'family fixture closed')
   await js(dashboard, 'window.buddy.removeIntegration("opencode")')
+  await require('./memory-smoke.cjs')({
+    dashboard,
+    profile,
+    artifacts,
+    dialog,
+    clipboard,
+    nativeTheme,
+    js,
+    click,
+    clickSelector,
+    until,
+  })
   assert.deepEqual(errors, [])
   console.log(
     'PASS: Telegram settings, authorization and mocked answer round trip; native companion titles; yellow/green/red boundaries; completion; approvals and questions; parent and nested subagent navigation and native V2 form replies; exact replies and attention clearing; dashboard navigation, filters, grouping, pagination, details, setup/removal, placement; dark/light rendering; empty-companion hiding',

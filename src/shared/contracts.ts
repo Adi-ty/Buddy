@@ -1,6 +1,13 @@
+import type { MemoryAPI } from './memory'
 import type { TelegramPairing, TelegramPreferences, TelegramStatus } from './telegram'
 import type { CompanionMove } from './companion'
-export const DASHBOARD_ROUTES = ['/sessions', '/history', '/integrations', '/settings'] as const
+export const DASHBOARD_ROUTES = [
+  '/sessions',
+  '/history',
+  '/memory',
+  '/integrations',
+  '/settings',
+] as const
 export type DashboardRoute = (typeof DASHBOARD_ROUTES)[number]
 export const SESSION_ACTIONS = ['reveal', 'copyPath', 'copyId'] as const
 export type SessionAction = (typeof SESSION_ACTIONS)[number]
@@ -133,6 +140,7 @@ export interface BuddySnapshot {
 }
 
 export interface BuddyAPI {
+  memory: MemoryAPI
   getSnapshot(): Promise<BuddySnapshot>
   onSnapshot(listener: (snapshot: BuddySnapshot) => void): () => void
   onNavigate(listener: (route: DashboardRoute) => void): () => void
@@ -188,6 +196,7 @@ export type AgentResponse =
   | { answers: readonly (readonly string[])[] }
 
 export const IPC = {
+  memory: 'buddy:memory',
   telegramConnect: 'buddy:telegram-connect',
   telegramPair: 'buddy:telegram-pair',
   telegramCopyPairingLink: 'buddy:telegram-copy-pairing-link',
