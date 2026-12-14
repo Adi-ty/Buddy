@@ -3,19 +3,29 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { connect } from 'node:net'
 import { createHash } from 'node:crypto'
 
-// This is intentionally separate from observation metadata. Nothing is sent
-// unless a locally enabled project has a current capture grant. No transcripts,
-// tool input/output, prompts, or subagent content are collected.
-export function memoryCapture(harness, hook, grants, at = Date.now()) {
-  if (harness !== 'claude-code' || hook.hook_event_name !== 'Stop' || hook.agent_id) return null
-  const body = hook.last_assistant_message
-  if (typeof body !== 'string' || !body.trim() || body.length > 24000) return null
-  // Conservative exclusion, not a guarantee of secret detection. Never log a
-  // skipped payload. User-authored notes remain an explicit local action.
+export const memoryInstruction =
+  'Before finishing, ask yourself whether this work settled a durable project decision, constraint or gotcha that a teammate cannot infer from the code. Only if so, end your answer with one line "BUDDY_MEMORY: <fact and why>" (max 600 characters). Omit secrets, personal data, routine progress and transient details. Otherwise add nothing.'
+
+export function sensitive(text) {
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?\S{6,}|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{10,}/i.test(
+    text,
+  )
+}
+
+export function selectedNote(reply) {
+  if (typeof reply !== 'string' || reply.length > 24000) return null
+  const note = /^BUDDY_MEMORY:[ \t]+(.{1,600})$/
+    .exec(reply.trim().split(/\r?\n/).at(-1))?.[1]
+    ?.trim()
+  return note && !sensitive(note) && !/^(none|n\/a|null|nothing|skip)\.?$/i.test(note) ? note : null
+}
+
+function scope(harness, hook, grants, at) {
   if (
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?\S{6,}|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{10,}/i.test(
-      body,
-    )
+    !['claude-code', 'codex'].includes(harness) ||
+    hook.agent_id ||
+    hook.parent_session_id ||
+    process.env.BUDDY_WORKFLOW === '1'
   )
     return null
   if (!Array.isArray(grants) || typeof hook.session_id !== 'string' || hook.session_id.length > 128)
@@ -40,7 +50,17 @@ export function memoryCapture(harness, hook, grants, at = Date.now()) {
     at < grant.since
   )
     return null
+  return { grant, cwd }
+}
+
+export function memoryCapture(harness, hook, grants, at = Date.now()) {
+  if (hook.hook_event_name !== 'Stop') return null
+  const body = selectedNote(hook.last_assistant_message)
+  const match = scope(harness, hook, grants, at)
+  if (!body || !match) return null
+  const { grant, cwd } = match
   return {
+    selected: true,
     projectId: grant.projectId,
     token: grant.token,
     cwd,
@@ -51,7 +71,7 @@ export function memoryCapture(harness, hook, grants, at = Date.now()) {
       .update(JSON.stringify([hook.session_id, body.trim()]))
       .digest('hex'),
     at,
-    title: 'Claude session handoff',
+    title: body.slice(0, 100),
     body: body.trim(),
   }
 }
@@ -69,6 +89,15 @@ export function captureMemory(configPath, harness, hook, at) {
       const config = JSON.parse(
         readFileSync(join(dirname(configPath), 'memory-connection.json'), 'utf8'),
       )
+      if (hook.hook_event_name === 'UserPromptSubmit' && scope(harness, hook, config.grants, at)) {
+        clearTimeout(timer)
+        return resolve({
+          hookSpecificOutput: {
+            hookEventName: 'UserPromptSubmit',
+            additionalContext: memoryInstruction,
+          },
+        })
+      }
       const value = memoryCapture(harness, hook, config.grants, at)
       if (!value || typeof config.socket !== 'string') return done()
       socket = connect(config.socket)

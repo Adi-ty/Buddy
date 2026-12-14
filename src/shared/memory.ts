@@ -15,12 +15,14 @@ export interface MemoryItem {
   title: string
   body: string
   kind: MemoryKind
-  origin: 'user' | 'claude-code'
+  origin: 'user' | 'claude-code' | 'codex' | 'opencode'
   confirmed: boolean
   superseded: boolean
   createdAt: number
   updatedAt: number
   revision: number
+  excerpt?: { start: number; end: number; heading: string; sourceAt: number }
+  bodyTruncated?: boolean
 }
 export interface MemoryDetail extends MemoryItem {
   source: { body: string; sessionId: string | null; title: string; at: number }
@@ -35,6 +37,7 @@ export interface MemoryQuery {
 export interface MemoryResults {
   items: MemoryItem[]
   total: number
+  nextOffset?: number
 }
 export interface MemorySave {
   projectId: string
@@ -55,8 +58,10 @@ export interface MemorySettings {
   retentionDays?: number
 }
 export interface MemoryAPI {
+  searchStatus(): Promise<MemorySearchStatus>
+  configureSearch(enabled: boolean): Promise<void>
   projects(): Promise<MemoryProject[]>
-  addProject(): Promise<MemoryProject | null>
+  addProject(sessionId?: string): Promise<MemoryProject | null>
   search(query: MemoryQuery): Promise<MemoryResults>
   read(reference: MemoryReference): Promise<MemoryDetail>
   save(memory: MemorySave): Promise<MemoryItem>
@@ -65,4 +70,12 @@ export interface MemoryAPI {
   removeProject(projectId: string): Promise<void>
   copyAgentConfig(projectId: string): Promise<void>
   revokeAgentAccess(projectId: string): Promise<void>
+}
+export interface MemorySearchStatus {
+  reason?: 'macos'
+  enabled: boolean
+  phase: 'off' | 'downloading' | 'loading' | 'indexing' | 'ready' | 'error' | 'unavailable'
+  progress: number
+  indexed: number
+  total: number
 }

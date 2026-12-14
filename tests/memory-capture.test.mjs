@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryCapture } from '../integrations/memory-capture.mjs'
 
-test('reporter only sends final Claude text after explicit project opt in', (t) => {
+test('reporter only sends selected notes after explicit project opt in', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'buddy-capture-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(join(dir, 'child'))
@@ -13,11 +13,11 @@ test('reporter only sends final Claude text after explicit project opt in', (t) 
     hook_event_name: 'Stop',
     session_id: 's',
     cwd: dir,
-    last_assistant_message: 'Implemented a shared service.',
+    last_assistant_message: 'Done.\nBUDDY_MEMORY: Implemented a shared service.',
   }
   const grants = [{ projectId: 'p', root: dir, token: 'a'.repeat(64), since: 0 }]
   assert.equal(memoryCapture('claude-code', hook, []), null)
-  assert.equal(memoryCapture('codex', hook, grants), null)
+  assert.equal(memoryCapture('codex', hook, grants).body, 'Implemented a shared service.')
   assert.equal(
     memoryCapture('claude-code', { ...hook, hook_event_name: 'SubagentStop' }, grants),
     null,
@@ -27,7 +27,11 @@ test('reporter only sends final Claude text after explicit project opt in', (t) 
     null,
   )
   const packet = memoryCapture('claude-code', hook, grants)
-  assert.equal(packet.body, hook.last_assistant_message)
+  assert.equal(packet.body, 'Implemented a shared service.')
+  assert.equal(
+    memoryCapture('claude-code', { ...hook, last_assistant_message: 'ordinary reply' }, grants),
+    null,
+  )
   assert.equal(packet.projectId, 'p')
   assert.equal(
     memoryCapture('claude-code', { ...hook, cwd: join(dir, 'child') }, grants).projectId,
@@ -40,7 +44,7 @@ test('reporter only sends final Claude text after explicit project opt in', (t) 
   assert.equal(
     memoryCapture(
       'claude-code',
-      { ...hook, last_assistant_message: 'OPENAI_API_KEY=sk-secretvalue' },
+      { ...hook, last_assistant_message: 'BUDDY_MEMORY: OPENAI_API_KEY=sk-secretvalue' },
       grants,
     ),
     null,
@@ -48,7 +52,7 @@ test('reporter only sends final Claude text after explicit project opt in', (t) 
   assert.equal(
     memoryCapture(
       'claude-code',
-      { ...hook, last_assistant_message: '-----BEGIN RSA PRIVATE KEY-----' },
+      { ...hook, last_assistant_message: 'BUDDY_MEMORY: -----BEGIN RSA PRIVATE KEY-----' },
       grants,
     ),
     null,
@@ -71,7 +75,7 @@ test('a disabled nested project blocks capture inherited from a parent grant', (
         hook_event_name: 'Stop',
         session_id: 's',
         cwd: child,
-        last_assistant_message: 'Private child decision',
+        last_assistant_message: 'BUDDY_MEMORY: Private child decision',
       },
       grants,
     ),
@@ -87,7 +91,7 @@ test('duplicate final-reply hooks have a stable receipt identity', (t) => {
     hook_event_name: 'Stop',
     session_id: 's',
     cwd: dir,
-    last_assistant_message: 'Keep response validation in main.',
+    last_assistant_message: 'BUDDY_MEMORY: Keep response validation in main.',
   }
   assert.equal(
     memoryCapture('claude-code', hook, grants).eventId,

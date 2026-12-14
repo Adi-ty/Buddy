@@ -68,7 +68,7 @@ export function metadata(value) {
   return output
 }
 
-export function report(configPath, value) {
+export function report(configPath, value, finalReply) {
   return new Promise((resolve) => {
     let socket
     const done = () => {
@@ -80,12 +80,33 @@ export function report(configPath, value) {
     try {
       const config = JSON.parse(readFileSync(configPath, 'utf8'))
       if (typeof config.socket !== 'string' || typeof config.token !== 'string') return done()
+      const share =
+        process.env.BUDDY_WORKFLOW !== '1' &&
+        value.event === 'Stop' &&
+        !value.agentId &&
+        !value.parentId &&
+        Array.isArray(config.watching) &&
+        config.watching.includes(value.harness + ':' + value.sessionId) &&
+        typeof finalReply === 'string' &&
+        finalReply.length <= 24000
       socket = connect(config.socket)
       socket.once('error', done)
       socket.once('data', done)
       socket.once('close', done)
       socket.once('connect', () =>
-        socket.end(JSON.stringify({ token: config.token, observation: metadata(value) }) + '\n'),
+        socket.end(
+          JSON.stringify({
+            token: config.token,
+            observation: metadata(value),
+            attempt: process.env.BUDDY_WORKFLOW_ATTEMPT,
+            background: process.env.BUDDY_WORKFLOW === '1' ? true : undefined,
+            externalPrompt:
+              value.event === 'UserPromptSubmit' && process.env.BUDDY_WORKFLOW !== '1'
+                ? true
+                : undefined,
+            finalReply: share ? finalReply : undefined,
+          }) + '\n',
+        ),
       )
     } catch {
       done()
@@ -108,52 +129,57 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.stdin.on('end', async () => {
     try {
       const p = JSON.parse(input)
-      await Promise.all([
+      const [instruction] = await Promise.all([
         captureMemory(process.argv[3], process.argv[2], p, started),
-        report(process.argv[3], {
-          ...(p.tool_use_id &&
-          [
-            'PreToolUse',
-            'PostToolUse',
-            'PostToolUseFailure',
-            'PermissionRequest',
-            'PermissionDenied',
-          ].includes(p.hook_event_name)
-            ? {
-                id: createHash('sha256')
-                  .update(
-                    JSON.stringify([
-                      process.argv[2],
-                      p.session_id,
-                      p.hook_event_name,
-                      p.tool_use_id,
-                    ]),
-                  )
-                  .digest('hex'),
-              }
-            : {}),
-          harness: process.argv[2],
-          at: started,
-          event: p.hook_event_name,
-          sessionId: p.session_id,
-          agentId: p.agent_id,
-          cwd: p.cwd,
-          turnId: p.turn_id,
-          tool: p.tool_name,
-          requestId: p.tool_use_id,
-          inputDigest:
-            process.argv[2] === 'claude-code' && p.hook_event_name === 'PreToolUse'
-              ? inputDigest(p.tool_name, p.tool_input)
-              : undefined,
-          notificationType: p.notification_type,
-          toolFailed:
-            p.hook_event_name === 'PostToolUse' &&
-            (p.tool_response?.isError === true ||
-              p.tool_response?.is_error === true ||
-              (Number.isInteger(p.tool_response?.exit_code) && p.tool_response.exit_code !== 0)),
-          interrupted: p.is_interrupt === true || p.tool_response?.interrupted === true,
-        }),
+        report(
+          process.argv[3],
+          {
+            ...(p.tool_use_id &&
+            [
+              'PreToolUse',
+              'PostToolUse',
+              'PostToolUseFailure',
+              'PermissionRequest',
+              'PermissionDenied',
+            ].includes(p.hook_event_name)
+              ? {
+                  id: createHash('sha256')
+                    .update(
+                      JSON.stringify([
+                        process.argv[2],
+                        p.session_id,
+                        p.hook_event_name,
+                        p.tool_use_id,
+                      ]),
+                    )
+                    .digest('hex'),
+                }
+              : {}),
+            harness: process.argv[2],
+            at: started,
+            event: p.hook_event_name,
+            sessionId: p.session_id,
+            agentId: p.agent_id,
+            cwd: p.cwd,
+            turnId: p.turn_id,
+            tool: p.tool_name,
+            requestId: p.tool_use_id,
+            inputDigest:
+              process.argv[2] === 'claude-code' && p.hook_event_name === 'PreToolUse'
+                ? inputDigest(p.tool_name, p.tool_input)
+                : undefined,
+            notificationType: p.notification_type,
+            toolFailed:
+              p.hook_event_name === 'PostToolUse' &&
+              (p.tool_response?.isError === true ||
+                p.tool_response?.is_error === true ||
+                (Number.isInteger(p.tool_response?.exit_code) && p.tool_response.exit_code !== 0)),
+            interrupted: p.is_interrupt === true || p.tool_response?.interrupted === true,
+          },
+          p.parent_session_id ? undefined : p.last_assistant_message,
+        ),
       ])
+      if (instruction) process.stdout.write(JSON.stringify(instruction))
     } catch {
       /* Observation is best effort. */
     }

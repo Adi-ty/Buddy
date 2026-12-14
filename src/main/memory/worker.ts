@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { MemoryStore } from './store'
-import { agentRequest } from './tools'
+import { agentRequest, prepareAgentRequest } from './tools'
 
 const store = new MemoryStore(workerData.path)
 const methods = [
@@ -13,24 +13,33 @@ const methods = [
   'configure',
   'removeProject',
   'capture',
+  'workflowNote',
   'captureGrants',
   'grantAgent',
   'revokeAgent',
+  'rollbackAgent',
   'close',
+  'retrieve',
+  'indexStatus',
+  'setSemantic',
+  'indexNext',
+  'commitIndex',
 ] as const
 parentPort!.on('message', ({ id, method, value }) => {
   try {
     const result =
-      method === 'agent'
-        ? agentRequest(store, value)
-        : methods.includes(method)
-          ? (store[method as (typeof methods)[number]] as (arg: unknown) => unknown).call(
-              store,
-              value,
-            )
-          : (() => {
-              throw new Error('Invalid memory operation.')
-            })()
+      method === 'agentPrepare'
+        ? prepareAgentRequest(store, value)
+        : method === 'agent'
+          ? agentRequest(store, value, value?.queryVector)
+          : methods.includes(method)
+            ? (store[method as (typeof methods)[number]] as (arg: unknown) => unknown).call(
+                store,
+                value,
+              )
+            : (() => {
+                throw new Error('Invalid memory operation.')
+              })()
     parentPort!.postMessage({ id, result })
     if (method === 'close') parentPort!.close()
   } catch (error) {

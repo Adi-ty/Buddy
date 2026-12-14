@@ -74,8 +74,11 @@ export function MemoryEntryView({
       <details className="border-t border-border pt-4">
         <summary className="cursor-pointer text-sm font-medium">Original source</summary>
         <p className="mt-3 text-xs text-muted-foreground">
-          {value.origin === 'user' ? 'Saved by you' : 'Claude Code · Final assistant reply'} ·{' '}
-          {date(value.source.at)}
+          {value.origin === 'user'
+            ? 'Saved by you'
+            : { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }[value.origin] +
+              ' · Session handoff'}{' '}
+          · {date(value.source.at)}
         </p>
         {value.source.sessionId && (
           <p className="mt-1 break-all text-xs text-muted-foreground">
@@ -179,7 +182,7 @@ function MemoryEditor({
         <p className="text-xs text-muted-foreground">
           {value.confirmed
             ? 'Edits keep the original source.'
-            : 'Saving confirms this memory. The original reply stays attached.'}
+            : 'Saving confirms this memory. The original source stays attached.'}
         </p>
       )}
       <div className="flex gap-2">
@@ -435,8 +438,11 @@ export function MemoryPage() {
                   }
                   onCopy={() =>
                     void action(async () => {
-                      await window.buddy.memory.copyAgentConfig(projectId)
-                      await reload()
+                      try {
+                        await window.buddy.memory.copyAgentConfig(projectId)
+                      } finally {
+                        await reload()
+                      }
                       setNotice({
                         error: false,
                         text: 'Configuration copied. Add it to your agent’s local project settings.',
@@ -551,15 +557,15 @@ export function MemoryPage() {
                       {query || kind || project?.count
                         ? 'No matching memories'
                         : project?.capture
-                          ? 'Ready for your next Claude reply'
+                          ? 'Ready for your first agent note'
                           : 'Save context for the next session'}
                     </h2>
                     <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
                       {query || kind || project?.count
                         ? 'Try another search or include superseded memories.'
                         : project?.capture
-                          ? 'With the Buddy observer connected, final replies from this project will appear here.'
-                          : 'Save a decision yourself, or turn on Claude capture above.'}
+                          ? 'When a connected agent identifies a lasting decision, its note will appear here.'
+                          : 'Save a decision yourself, or enable agent notes above.'}
                     </p>
                     {(query || kind) && (
                       <Button
@@ -609,7 +615,7 @@ export function MemoryPage() {
         <ConfirmDialog
           title={
             confirm === 'capture'
-              ? 'Capture Claude handoffs?'
+              ? 'Ask agents what to remember?'
               : confirm === 'project'
                 ? 'Forget this project’s memory?'
                 : confirm === 'revoke'
@@ -629,7 +635,7 @@ export function MemoryPage() {
           onConfirm={() => void confirmAction()}
         >
           {confirm === 'capture'
-            ? `Saves final replies from Claude sessions in ${project?.name ?? 'this project'} and its subfolders while Buddy runs. Requires the Buddy observer in Integrations. Replies stay on this Mac and may contain sensitive content.`
+            ? `Adds a reminder to Claude Code and Codex prompts in ${project?.name ?? 'this project'} and its subfolders. Only marked notes are saved locally. Notes may contain sensitive information. Install or update the observers in Integrations.`
             : confirm === 'project'
               ? 'Deletes saved memories and sources, stops capture, and revokes agent access. Original agent conversations and external backups are unchanged.'
               : confirm === 'revoke'

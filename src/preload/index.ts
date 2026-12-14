@@ -3,9 +3,14 @@ import { DASHBOARD_ROUTES, IPC } from '../shared/contracts'
 import type { BuddyAPI, DashboardRoute } from '../shared/contracts'
 
 const api: BuddyAPI = {
+  runs: () => ipcRenderer.invoke(IPC.runs),
+  workflow: (operation, plan, options) =>
+    ipcRenderer.invoke(IPC.workflow, operation, plan, options),
   memory: {
+    searchStatus: () => ipcRenderer.invoke(IPC.memory, 'searchStatus'),
+    configureSearch: (enabled) => ipcRenderer.invoke(IPC.memory, 'configureSearch', enabled),
     projects: () => ipcRenderer.invoke(IPC.memory, 'projects'),
-    addProject: () => ipcRenderer.invoke(IPC.memory, 'addProject'),
+    addProject: (source) => ipcRenderer.invoke(IPC.memory, 'addProject', source),
     search: (value) => ipcRenderer.invoke(IPC.memory, 'search', value),
     read: (value) => ipcRenderer.invoke(IPC.memory, 'read', value),
     save: (value) => ipcRenderer.invoke(IPC.memory, 'save', value),

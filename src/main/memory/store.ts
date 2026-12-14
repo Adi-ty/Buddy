@@ -2,6 +2,9 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypt
 import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { getLoadablePath } from 'sqlite-vec'
+import { EMBEDDING_MODEL, vectorBytes } from './model'
+import { fuseRanks, queryTerms } from './retrieval'
 import {
   MEMORY_KINDS,
   type MemoryDetail,
@@ -48,15 +51,23 @@ function item(row: Record<string, unknown>): MemoryItem {
 export class MemoryStore {
   private db: DatabaseSync
   private closed = false
+  private vectorsAvailable = false
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    this.db = new DatabaseSync(path, { timeout: 1000 })
+    this.db = new DatabaseSync(path, { timeout: 1000, allowExtension: true })
+    try {
+      this.db.loadExtension(getLoadablePath().replace('app.asar/', 'app.asar.unpacked/'))
+      this.vectorsAvailable = true
+    } catch {
+      /* Keyword search remains usable when the native extension is unavailable. */
+    }
+    this.db.enableLoadExtension(false)
     chmodSync(path, 0o600)
     this.db.exec(
       'PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=1000;',
     )
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
-    if (version > 1) {
+    if (version > 2) {
       this.db.close()
       throw new Error('Memory was created by a newer Buddy version.')
     }
@@ -84,6 +95,27 @@ export class MemoryStore {
         INSERT INTO memory_search(memory_search,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body);
         INSERT INTO memory_search(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
       PRAGMA user_version=1;
+      COMMIT;`)
+    if (version < 2)
+      this.db.exec(`
+      BEGIN;
+      CREATE TABLE memory_chunks(id INTEGER PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, model TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+        heading TEXT NOT NULL, body TEXT NOT NULL, vector BLOB NOT NULL);
+      CREATE INDEX chunk_memory ON memory_chunks(memory_id);
+      CREATE TABLE memory_indexed(memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, model TEXT NOT NULL);
+      CREATE VIRTUAL TABLE chunk_search USING fts5(heading,body,content='memory_chunks',content_rowid='id',tokenize='unicode61');
+      CREATE TRIGGER chunk_insert AFTER INSERT ON memory_chunks BEGIN
+        INSERT INTO chunk_search(rowid,heading,body) VALUES(new.id,new.heading,new.body); END;
+      CREATE TRIGGER chunk_delete AFTER DELETE ON memory_chunks BEGIN
+        INSERT INTO chunk_search(chunk_search,rowid,heading,body) VALUES('delete',old.id,old.heading,old.body); END;
+      CREATE TRIGGER invalidate_memory_index AFTER UPDATE ON memories BEGIN
+        DELETE FROM memory_chunks WHERE memory_id=new.id;
+        DELETE FROM memory_indexed WHERE memory_id=new.id; END;
+      CREATE TABLE memory_settings(id INTEGER PRIMARY KEY CHECK(id=1), semantic INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO memory_settings(id) VALUES(1);
+      PRAGMA user_version=2;
       COMMIT;`)
     this.prune()
   }
@@ -235,14 +267,7 @@ export class MemoryStore {
       throw new Error('Invalid memory kind.')
     if (p.includeSuperseded !== undefined && typeof p.includeSuperseded !== 'boolean')
       throw new Error('Invalid memory filter.')
-    const stopWords = new Set(
-      'a an the why how what where when did do does is are was were should we i you our for to of in and or'.split(
-        ' ',
-      ),
-    )
-    const terms = (p.query.match(/[\p{L}\p{N}_]+/gu) ?? [])
-      .filter((word) => !stopWords.has(word.toLowerCase()))
-      .slice(0, 24)
+    const terms = queryTerms(p.query)
     if (p.query.trim() && !terms.length) return { items: [], total: 0 }
     const match = terms.map((t) => `"${t}"`).join(' OR ')
     const where = `project_id=? ${p.includeSuperseded ? '' : 'AND superseded=0'} ${p.kind ? 'AND kind=?' : ''} ${match ? 'AND memory_search MATCH ?' : ''}`
@@ -283,7 +308,7 @@ export class MemoryStore {
     if (
       !project ||
       !sameToken(p.token, project.capture_token) ||
-      p.harness !== 'claude-code' ||
+      (p.harness !== 'claude-code' && !(p.harness === 'codex' && p.selected === true)) ||
       p.event !== 'Stop' ||
       p.parentId
     )
@@ -308,7 +333,15 @@ export class MemoryStore {
       .filter((x) => within(x.root, cwd))
       .sort((a, b) => b.root.length - a.root.length)[0]
     if (owner?.id !== project.id) return null
-    const body = text(p.body, 'body', 24000),
+    return this.insertHandoff(p, String(project.id))
+  }
+  workflowNote(value: unknown) {
+    const p = object(value)
+    const project = this.project(p.projectId)
+    return this.insertHandoff({ ...p, at: Date.now() }, String(project.id))
+  }
+  private insertHandoff(p: Record<string, unknown>, projectId: string) {
+    const body = text(p.body, 'body', p.selected ? 600 : 24000),
       title = text(p.title, 'title', 200)
     const sessionId = text(p.sessionId, 'session ID', 128),
       eventId = text(p.eventId, 'event ID', 128)
@@ -317,11 +350,11 @@ export class MemoryStore {
       .digest('hex')
     const receipt = this.db
       .prepare('SELECT memory_id FROM receipts WHERE project_id=? AND event_hash=?')
-      .get(String(project.id), hash)
+      .get(projectId, hash)
     if (receipt) {
       const row = this.db
         .prepare(`${select} WHERE id=? AND project_id=?`)
-        .get(String(receipt.memory_id), String(project.id))
+        .get(String(receipt.memory_id), projectId)
       return row ? item(row) : null
     }
     this.capacity(body)
@@ -333,11 +366,11 @@ export class MemoryStore {
         )
         .run(
           id,
-          String(project.id),
+          projectId,
           title,
           body,
           'handoff',
-          'claude-code',
+          String(p.harness),
           p.at as number,
           p.at as number,
         )
@@ -346,7 +379,7 @@ export class MemoryStore {
         .run(id, body, sessionId, title, p.at as number)
       this.db
         .prepare('INSERT INTO receipts VALUES(?,?,?,?)')
-        .run(String(project.id), hash, id, p.at as number)
+        .run(projectId, hash, id, p.at as number)
       // Expired events cannot be ingested. Keeping a bounded replay window is
       // sufficient; forgotten content itself is never retained in tombstones.
       this.db.prepare('DELETE FROM receipts WHERE at<?').run(Date.now() - 120_000)
@@ -369,7 +402,9 @@ export class MemoryStore {
   private compact(): void {
     // Merge FTS segments so deleted content is removed from the search index,
     // then rebuild the file without free-page copies. Backups remain external.
-    this.db.exec("INSERT INTO memory_search(memory_search) VALUES('optimize'); VACUUM;")
+    this.db.exec(
+      "INSERT INTO memory_search(memory_search) VALUES('optimize'); INSERT INTO chunk_search(chunk_search) VALUES('optimize'); VACUUM;",
+    )
   }
   private prune(): void {
     const result = this.db
@@ -387,6 +422,12 @@ export class MemoryStore {
     this.db.prepare('UPDATE projects SET agent_token=? WHERE id=?').run(credential, String(p.id))
     return { projectId: String(p.id), token: credential }
   }
+  rollbackAgent(credential: { projectId: string; token: string }): void {
+    // A later grant may already have replaced the failed credential.
+    this.db
+      .prepare('UPDATE projects SET agent_token=NULL WHERE id=? AND agent_token=?')
+      .run(credential.projectId, credential.token)
+  }
   revokeAgent(value: unknown): void {
     const p = this.project(value)
     this.db.prepare('UPDATE projects SET agent_token=NULL WHERE id=?').run(String(p.id))
@@ -397,6 +438,165 @@ export class MemoryStore {
     if (!sameToken(p.token, project.agent_token))
       throw new Error('Memory access is not authorized. Reconnect from Buddy.')
     return String(project.id)
+  }
+  indexStatus() {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS total,
+      sum(EXISTS(SELECT 1 FROM memory_indexed i WHERE i.memory_id=m.id AND i.revision=m.revision AND i.model=?)) AS indexed
+      FROM memories m WHERE superseded=0`,
+      )
+      .get(EMBEDDING_MODEL.identity)!
+    return {
+      enabled: !!this.db.prepare('SELECT semantic FROM memory_settings WHERE id=1').get()!.semantic,
+      available: this.vectorsAvailable,
+      total: Number(row.total),
+      indexed: Number(row.indexed ?? 0),
+    }
+  }
+  setSemantic(value: unknown): void {
+    if (typeof value !== 'boolean') throw new Error('Invalid search setting.')
+    this.db.prepare('UPDATE memory_settings SET semantic=? WHERE id=1').run(Number(value))
+  }
+  indexNext(): MemoryItem | null {
+    this.prune()
+    const row = this.db
+      .prepare(
+        `${select} WHERE superseded=0 AND NOT EXISTS
+      (SELECT 1 FROM memory_indexed i WHERE i.memory_id=memories.id AND i.revision=memories.revision AND i.model=?)
+      ORDER BY updated_at DESC,id LIMIT 1`,
+      )
+      .get(EMBEDDING_MODEL.identity)
+    return row ? item(row) : null
+  }
+  commitIndex(value: unknown): boolean {
+    this.prune()
+    const p = object(value)
+    const current = this.db
+      .prepare(`${select} WHERE id=? AND revision=? AND superseded=0`)
+      .get(text(p.id, 'memory ID', 128), Number(p.revision))
+    if (!current) return false
+    if (!Array.isArray(p.chunks) || !p.chunks.length || p.chunks.length > 1024)
+      throw new Error('Invalid memory chunks.')
+    const chunks = p.chunks.map((value: unknown) => {
+      const c = object(value)
+      if (
+        !Number.isSafeInteger(c.start) ||
+        !Number.isSafeInteger(c.end) ||
+        Number(c.start) < 0 ||
+        Number(c.end) <= Number(c.start) ||
+        Number(c.end) > String(current.body).length ||
+        c.body !== String(current.body).slice(Number(c.start), Number(c.end)) ||
+        typeof c.heading !== 'string' ||
+        c.heading.length > 256
+      )
+        throw new Error('Invalid memory chunk.')
+      return {
+        start: Number(c.start),
+        end: Number(c.end),
+        heading: c.heading,
+        body: String(c.body),
+        vector: vectorBytes(c.vector),
+      }
+    })
+    return this.transaction(() => {
+      this.db.prepare('DELETE FROM memory_chunks WHERE memory_id=?').run(String(current.id))
+      const insert = this.db.prepare(
+        'INSERT INTO memory_chunks(memory_id,revision,model,start,end,heading,body,vector) VALUES(?,?,?,?,?,?,?,?)',
+      )
+      for (const c of chunks)
+        insert.run(
+          String(current.id),
+          Number(current.revision),
+          EMBEDDING_MODEL.identity,
+          Number(c.start),
+          Number(c.end),
+          String(c.heading),
+          String(c.body),
+          c.vector,
+        )
+      this.db
+        .prepare('INSERT OR REPLACE INTO memory_indexed VALUES(?,?,?)')
+        .run(String(current.id), Number(current.revision), EMBEDDING_MODEL.identity)
+      return true
+    })
+  }
+  retrieve(value: unknown): MemoryResults {
+    const p = object(value)
+    if (!p.vector || !this.vectorsAvailable) return this.search(p)
+    // The normal search validates every filter and also prunes retained reports.
+    const fallback = this.search({ ...p, offset: 0 })
+    const offset = p.offset ?? 0
+    if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > MAX_ITEMS)
+      throw new Error('Invalid page.')
+    if (!String(p.query).trim() || p.includeSuperseded) return this.search(p)
+    const projectId = String(p.projectId)
+    const where =
+      'm.project_id=? AND m.superseded=0 AND c.revision=m.revision AND c.model=?' +
+      (p.kind ? ' AND m.kind=?' : '')
+    const args = [projectId, EMBEDDING_MODEL.identity, ...(p.kind ? [String(p.kind)] : [])]
+    const candidates = new Map<string, MemoryItem>()
+    const collect = (rows: Record<string, unknown>[]) =>
+      rows.map((row) => {
+        const memory = this.read({ projectId, id: row.memory_id })
+        const { source, ...saved } = memory
+        const key = `c:${row.id}`
+        candidates.set(key, {
+          ...saved,
+          body: String(row.body),
+          excerpt: {
+            start: Number(row.start),
+            end: Number(row.end),
+            heading: String(row.heading),
+            sourceAt: source.at,
+          },
+        })
+        return key
+      })
+    const terms = queryTerms(String(p.query))
+    const lexical = terms.length
+      ? collect(
+          this.db
+            .prepare(
+              `SELECT c.* FROM memory_chunks c
+      JOIN memories m ON m.id=c.memory_id JOIN chunk_search ON chunk_search.rowid=c.id
+      WHERE ${where} AND chunk_search MATCH ? ORDER BY bm25(chunk_search,2.0,1.0),c.id LIMIT 30`,
+            )
+            .all(...args, terms.map((term) => `"${term}"`).join(' OR ')),
+        )
+      : []
+    const semantic =
+      p.vector && this.vectorsAvailable
+        ? collect(
+            this.db
+              .prepare(
+                `SELECT c.*,
+      vec_distance_cosine(c.vector,?) AS distance FROM memory_chunks c JOIN memories m ON m.id=c.memory_id
+      WHERE ${where} ORDER BY distance,c.id LIMIT 30`,
+              )
+              .all(vectorBytes(p.vector), ...args),
+          )
+        : []
+    // Keep unindexed memories and exact title matches discoverable during rebuilds.
+    for (const memory of fallback.items) {
+      const found = [...candidates].find(([, c]) => c.id === memory.id)
+      if (found) {
+        if (!lexical.includes(found[0])) lexical.push(found[0])
+        continue
+      }
+      const key = `m:${memory.id}`
+      candidates.set(key, memory)
+      lexical.push(key)
+    }
+    const used = new Set<string>(),
+      items: MemoryItem[] = []
+    for (const key of fuseRanks([lexical, semantic])) {
+      const candidate = candidates.get(key)!
+      if (used.has(candidate.id)) continue
+      used.add(candidate.id)
+      items.push(candidate)
+    }
+    return { items: items.slice(Number(offset), Number(offset) + 20), total: items.length }
   }
   close(): void {
     if (!this.closed) {

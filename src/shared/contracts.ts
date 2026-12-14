@@ -1,3 +1,4 @@
+import type { Workflow, WorkflowState, WorkflowOperation, RunOptions } from './workflows'
 import type { MemoryAPI } from './memory'
 import type { TelegramPairing, TelegramPreferences, TelegramStatus } from './telegram'
 import type { CompanionMove } from './companion'
@@ -5,6 +6,7 @@ export const DASHBOARD_ROUTES = [
   '/sessions',
   '/history',
   '/memory',
+  '/workflows',
   '/integrations',
   '/settings',
 ] as const
@@ -104,6 +106,7 @@ export interface SessionRecord extends AvatarPreview {
   ordinal: number
   turnId: string | null
   turnStartedAt?: number
+  turnStartEventId?: string
   // A confirmed runtime state, separate from the retained turn outcome.
   turnActive?: boolean
   attention: readonly { id: string; tool: string | null; kind: 'permission' | 'question' }[]
@@ -140,6 +143,12 @@ export interface BuddySnapshot {
 }
 
 export interface BuddyAPI {
+  workflow(
+    operation: WorkflowOperation,
+    plan?: Workflow,
+    options?: RunOptions,
+  ): Promise<WorkflowState | null>
+  runs(): Promise<Pick<WorkflowState, 'id' | 'phase' | 'started' | 'index'>[]>
   memory: MemoryAPI
   getSnapshot(): Promise<BuddySnapshot>
   onSnapshot(listener: (snapshot: BuddySnapshot) => void): () => void
@@ -196,6 +205,8 @@ export type AgentResponse =
   | { answers: readonly (readonly string[])[] }
 
 export const IPC = {
+  runs: 'buddy:runs',
+  workflow: 'buddy:workflow',
   memory: 'buddy:memory',
   telegramConnect: 'buddy:telegram-connect',
   telegramPair: 'buddy:telegram-pair',

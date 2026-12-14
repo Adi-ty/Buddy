@@ -30,11 +30,11 @@ export function MemoryProjectControls({
     >
       <label className="flex cursor-pointer items-center justify-between gap-4 has-disabled:cursor-default">
         <span>
-          <span className="block text-sm font-medium">Capture Claude replies</span>
+          <span className="block text-sm font-medium">Ask agents what to remember</span>
           <span id={`${id}-capture`} className="mt-1 block text-xs leading-5 text-muted-foreground">
             {project.capture
-              ? 'On for this project. Final replies are saved as unconfirmed handoffs.'
-              : 'Off for this project. Saved memories stay available.'}
+              ? 'Claude Code and Codex can suggest one short note per turn. Review it here.'
+              : 'Off for this project. Enable to collect selected notes from Claude Code and Codex.'}
           </span>
         </span>
         <span className="relative inline-flex shrink-0">
@@ -42,7 +42,7 @@ export function MemoryProjectControls({
             type="checkbox"
             role="switch"
             className="peer sr-only"
-            aria-label={`Capture Claude replies for ${project.name}`}
+            aria-label={`Ask agents what to remember for ${project.name}`}
             aria-describedby={`${id}-capture`}
             checked={project.capture}
             disabled={busy}

@@ -20,11 +20,137 @@ module.exports = async function memorySmoke({
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] })
   let project
   try {
-    project = await js(dashboard, 'window.buddy.memory.addProject()')
+    await clickSelector(dashboard, 'a[href="/workflows"]')
+    await until(
+      () =>
+        js(
+          dashboard,
+          `!!document.querySelector('select[aria-label="Project"] option[value="add"]')&&!document.querySelector('fieldset').disabled`,
+        ),
+      'inline project selector',
+    )
+    await js(
+      dashboard,
+      `(()=>{const select=document.querySelector('select[aria-label="Project"]');select.value="add";select.dispatchEvent(new Event("change",{bubbles:true}))})()`,
+    )
+    await until(
+      () => js(dashboard, `window.buddy.memory.projects().then(p=>p.length===1)`),
+      'registered local project',
+    )
+    project = await js(dashboard, 'window.buddy.memory.projects().then(p=>p[0])')
   } finally {
     dialog.showOpenDialog = oldDialog
   }
   assert.equal(project.capture, false)
+  assert.equal((await js(dashboard, 'window.buddy.memory.searchStatus()')).enabled, false)
+  await until(
+    () =>
+      js(
+        dashboard,
+        `!!document.querySelector('textarea[aria-label="Prompt for step 1"]') && !document.querySelector('fieldset').disabled`,
+      ),
+    'workflow page',
+  )
+  await js(
+    dashboard,
+    `(()=>{const input=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Add local memory search to the session list.');input.dispatchEvent(new Event('input',{bubbles:true}));})()`,
+  )
+  await click(dashboard, 'Add review loop')
+  await until(
+    () => js(dashboard, 'document.querySelectorAll("[data-workflow-node]").length===2'),
+    'two connected steps',
+  )
+  assert.equal(
+    await js(dashboard, `document.querySelector('select[aria-label="Review retries"]').value`),
+    '2',
+  )
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  writeFileSync(
+    join(artifacts, 'workflows.png'),
+    (await dashboard.webContents.capturePage()).toPNG(),
+  )
+  // The smoke profile owns both executables. Never run a developer's CLI.
+  const harnesses = await js(dashboard, 'window.buddy.getSnapshot().then(s=>s.harnesses)')
+  for (const [id, command] of [
+    ['codex', 'codex'],
+    ['claude-code', 'claude'],
+  ]) {
+    const path = join(profile, 'bin', command)
+    assert.equal(harnesses.find((h) => h.id === id).executablePath, path)
+    const uuid =
+      id === 'codex'
+        ? '12345678-1234-1234-1234-123456789abc'
+        : 'abcdef00-1234-1234-1234-123456789abc'
+    writeFileSync(
+      path,
+      id === 'codex'
+        ? `#!/bin/sh
+input=$(cat)
+case "$input" in
+  *"Missing test"*) test "$2" = resume || exit 1; reply=Fixed ;;
+  *"Add local memory search"*) reply=Implemented ;;
+  *) exit 1 ;;
+esac
+echo '{"type":"thread.started","thread_id":"${uuid}"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"'"$reply"'"}}'
+echo '{"type":"turn.completed"}'
+`
+        : `#!/bin/sh
+input=$(cat)
+case "$input" in
+  *Fixed*) test "$5" = --resume || exit 1; reply="BUDDY_REVIEW: APPROVED" ;;
+  *Implemented*) reply="BUDDY_REVIEW: FINDINGS\\nMissing test" ;;
+  *) exit 1 ;;
+esac
+printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","result":"'"$reply"'"}'
+`,
+    )
+  }
+  await click(dashboard, 'Run workflow')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `window.buddy.workflow('status').then(s=>s?.phase==='complete'||s?.phase==='failed'||s?.phase==='review')`,
+      ),
+    'workflow run',
+  )
+  const run = await js(dashboard, `window.buddy.workflow('status')`)
+  assert.equal(run.phase, 'complete', JSON.stringify(run))
+  assert.deepEqual(
+    run.results.map((r) => r.index),
+    [0, 1, 0, 1],
+  )
+  await until(
+    () => js(dashboard, `document.body.textContent.includes('Clear run')`),
+    'workflow complete',
+  )
+  await click(dashboard, 'Run log')
+  await until(
+    () => js(dashboard, `document.querySelectorAll('details').length===4`),
+    'workflow results',
+  )
+  // Leave the completed log selected while a second run finishes.
+  const other = await js(dashboard, `window.buddy.workflow('start', ${JSON.stringify(run.plan)})`)
+  await until(
+    () =>
+      js(
+        dashboard,
+        `(() => {
+      const picker = document.querySelector('select[aria-label="Saved runs"]')
+      return picker?.value === '${run.id}' && Array.from(picker.options).some(option =>
+        option.value === '${other.id}' && option.textContent.includes('complete'))
+    })()`,
+      ),
+    'unselected workflow completion in the run picker',
+  )
+  await js(dashboard, `window.buddy.workflow('clear',undefined,{id:'${other.id}'})`)
+  await click(dashboard, 'Clear run')
+  await clickSelector(dashboard, 'a[href="/settings"]')
+  await until(
+    () => js(dashboard, `document.body.textContent.includes('Download & enable')`),
+    'semantic search opt in without a network download',
+  )
   await clickSelector(dashboard, 'a[href="/memory"]')
   await until(
     () => js(dashboard, `document.body.textContent.includes('Save context for the next session')`),
@@ -176,7 +302,7 @@ module.exports = async function memorySmoke({
     hook_event_name: 'Stop',
     session_id: 'memory-smoke-session',
     cwd: root,
-    last_assistant_message: 'The remaining work is to check reconnect behavior.',
+    last_assistant_message: 'BUDDY_MEMORY: The remaining work is to check reconnect behavior.',
   }
   await captureMemory(join(profile, 'bridge.json'), 'claude-code', hook, Date.now())
   assert.equal(

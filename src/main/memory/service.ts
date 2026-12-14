@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
 import { createServer, type Server, type Socket } from 'node:net'
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { socketDirectory } from '../tracking/socket-directory'
 import type { MemoryStore } from './store'
+import { SemanticSearch } from './semantic'
 
 // Callers cannot pass SQL or choose files. The worker serializes every operation,
 // including authorization, revocation and deletion, without blocking Electron.
@@ -23,14 +25,21 @@ export class MemoryService {
   private directory = ''
   private stopping = false
   private configQueue = Promise.resolve()
+  private semantic: SemanticSearch
   constructor(
     private profile: string,
     workerPath: URL,
-    private sessionTitle: (sessionId: string) => string | null = () => null,
+    private sessionTitle: (sessionId: string, harness: string) => string | null = () => null,
+    embeddingWorker = new URL('./memory-embedding.js', workerPath),
   ) {
     const directory = join(profile, 'memory')
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     chmodSync(directory, 0o700)
+    this.semantic = new SemanticSearch(
+      join(directory, 'models'),
+      embeddingWorker,
+      (method, ...args) => this.call(method, ...args),
+    )
     this.worker = new Worker(workerPath, { workerData: { path: join(directory, 'memory.sqlite') } })
     this.ready = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -68,7 +77,23 @@ export class MemoryService {
     method: K,
     ...args: Parameters<MemoryStore[K]>
   ): Promise<Awaited<ReturnType<MemoryStore[K]>>> {
-    return this.request(method, args[0]) as Promise<Awaited<ReturnType<MemoryStore[K]>>>
+    const value = args[0]
+    if (method === 'search') {
+      const input = value as { query?: unknown }
+      const vector = await this.semantic.query(input?.query)
+      return this.request('retrieve', { ...input, vector }) as Promise<
+        Awaited<ReturnType<MemoryStore[K]>>
+      >
+    }
+    const result = await this.request(method, value)
+    if (['save', 'workflowNote', 'capture', 'configure'].includes(method)) this.semantic.kick()
+    return result as Awaited<ReturnType<MemoryStore[K]>>
+  }
+  searchStatus() {
+    return this.semantic.status()
+  }
+  configureSearch(enabled: unknown) {
+    return this.semantic.configure(enabled)
   }
   private async request(method: string, value?: unknown): Promise<unknown> {
     await this.ready
@@ -83,6 +108,7 @@ export class MemoryService {
   }
   async start(): Promise<void> {
     await this.ready
+    await this.semantic.start()
     this.directory = socketDirectory(this.profile)
     this.socketPath = join(this.directory, 'memory.sock')
     this.server = createServer({ allowHalfOpen: true }, (socket) => {
@@ -111,11 +137,26 @@ export class MemoryService {
             const p = JSON.parse(buffer.slice(0, buffer.indexOf('\n')))
             if (!p || !['capture', 'agent'].includes(p.operation))
               throw new Error('Invalid request.')
+            if (p.operation === 'capture' && p.value?.selected !== true)
+              throw new Error('Update the observer.')
             if (p.operation === 'capture' && p.value && typeof p.value.sessionId === 'string') {
-              const title = this.sessionTitle(p.value.sessionId)
+              const title = this.sessionTitle(p.value.sessionId, p.value.harness)
               if (title) p.value.title = Array.from(title).slice(0, 180).join('')
             }
-            const result = await this.request(p.operation, p.value)
+            let result: unknown
+            if (p.operation === 'agent') {
+              const prepared = (await this.request('agentPrepare', p.value)) as {
+                name: string
+                args: { query?: unknown }
+              }
+              const queryVector =
+                prepared.name === 'search_project_memory'
+                  ? await this.semantic.query(prepared.args.query)
+                  : undefined
+              result = await this.request('agent', { ...p.value, queryVector })
+            } else {
+              result = await this.call('capture', p.value)
+            }
             if (!this.stopping) socket.end(JSON.stringify({ result }) + '\n')
           } catch {
             // Never expose filesystem/SQL errors or captured text to external
@@ -165,12 +206,25 @@ export class MemoryService {
     // Grant file is readable only by this OS user. It is never included in
     // renderer snapshots, copied config, logs or the process argument list.
     const config = join(this.profile, 'memory', `agent-${credential.projectId}.json`)
-    writeFileSync(
-      config,
-      JSON.stringify({ connection: join(this.profile, 'memory-connection.json'), credential }),
-      { mode: 0o600 },
-    )
-    chmodSync(config, 0o600)
+    const temporary = config + '.' + randomUUID()
+    try {
+      writeFileSync(
+        temporary,
+        JSON.stringify({ connection: join(this.profile, 'memory-connection.json'), credential }),
+        { mode: 0o600, flag: 'wx' },
+      )
+      renameSync(temporary, config)
+    } catch {
+      try {
+        unlinkSync(temporary)
+      } catch {
+        /* No temporary file. */
+      }
+      await this.call('rollbackAgent', credential)
+      throw new Error(
+        'Could not save the agent credential. Access revoked. Check storage and reconnect.',
+      )
+    }
     return JSON.stringify(
       {
         mcpServers: {
@@ -197,6 +251,7 @@ export class MemoryService {
   async dispose(): Promise<void> {
     if (this.stopping) return
     this.stopping = true
+    await this.semantic.dispose()
     for (const socket of this.sockets) socket.destroy()
     this.server?.close()
     for (const path of [join(this.profile, 'memory-connection.json'), this.socketPath]) {

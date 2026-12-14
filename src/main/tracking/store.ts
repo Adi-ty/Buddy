@@ -333,9 +333,11 @@ export class SessionStore {
       event.event === 'SubagentStart' ||
       (event.status === 'working' &&
         !['working', 'needs-attention'].includes(existing?.status ?? 'unknown'))
-    )
+    ) {
       record.turnStartedAt = event.at
-    if (event.turnId) record.turnId = event.turnId
+      record.turnStartEventId = event.id
+    }
+    if (event.turnId || event.event === 'UserPromptSubmit') record.turnId = event.turnId
     if (event.turnActive !== undefined) record.turnActive = event.turnActive
     else if (event.status === 'error') record.turnActive = undefined
     else if (event.status === 'working') record.turnActive = true
@@ -627,6 +629,7 @@ function validRecord(r: StoredSession): boolean {
     (r.nameSource === undefined || ['harness', 'fallback'].includes(r.nameSource)) &&
     (r.statusChangedAt === undefined ||
       (Number.isFinite(r.statusChangedAt) && r.statusChangedAt >= 0)) &&
+    (r.turnStartEventId === undefined || textField(r.turnStartEventId) !== null) &&
     (r.turnStartedAt === undefined || (Number.isFinite(r.turnStartedAt) && r.turnStartedAt >= 0)) &&
     (r.turnActive === undefined || typeof r.turnActive === 'boolean') &&
     (r.lastStateAt === undefined ||
