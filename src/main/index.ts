@@ -796,6 +796,7 @@ if (!app.requestSingleInstanceLock()) {
         if (!memory) throw new Error('Memory is unavailable. Restart Buddy to reconnect.')
         const [operation, value] = args
         if (operation === 'projects' && args.length === 1) return memory.call('projects')
+        if (operation === 'globalAccess' && args.length === 1) return memory.call('globalAccess')
         if (operation === 'searchStatus' && args.length === 1) return memory.searchStatus()
         if (operation === 'addProject' && args.length <= 2) {
           const result = await dialog.showOpenDialog(dashboard!, {
@@ -878,11 +879,7 @@ if (!app.requestSingleInstanceLock()) {
       const profile = app.getPath('userData')
       settings = new ProfileSettings(join(profile, 'settings.json'))
       try {
-        memory = new MemoryService(
-          profile,
-          new URL('./memory-worker.js', import.meta.url),
-          (id, harness) => store?.get(`${harness}:${id}`)?.name ?? null,
-        )
+        memory = new MemoryService(profile, new URL('./memory-worker.js', import.meta.url))
         await memory.start()
       } catch {
         console.error('Project memory could not start; session tracking remains available.')

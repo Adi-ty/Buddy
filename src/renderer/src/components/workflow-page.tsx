@@ -681,8 +681,8 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   Project memory
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     {plan.recall
-                      ? 'Share matching confirmed notes'
-                      : 'Only the previous result is shared'}
+                      ? 'Include confirmed notes from this project'
+                      : 'Handoff only · MCP access is separate'}
                   </span>
                 </span>
                 <input

@@ -68,7 +68,8 @@ export interface MemoryAPI {
   forget(reference: MemoryReference): Promise<void>
   configure(settings: MemorySettings): Promise<void>
   removeProject(projectId: string): Promise<void>
-  copyAgentConfig(projectId: string): Promise<void>
+  globalAccess(): Promise<boolean>
+  copyAgentConfig(scope: 'all'): Promise<void>
   revokeAgentAccess(projectId: string): Promise<void>
 }
 export interface MemorySearchStatus {

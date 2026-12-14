@@ -29,7 +29,6 @@ export class MemoryService {
   constructor(
     private profile: string,
     workerPath: URL,
-    private sessionTitle: (sessionId: string, harness: string) => string | null = () => null,
     embeddingWorker = new URL('./memory-embedding.js', workerPath),
   ) {
     const directory = join(profile, 'memory')
@@ -139,13 +138,10 @@ export class MemoryService {
               throw new Error('Invalid request.')
             if (p.operation === 'capture' && p.value?.selected !== true)
               throw new Error('Update the observer.')
-            if (p.operation === 'capture' && p.value && typeof p.value.sessionId === 'string') {
-              const title = this.sessionTitle(p.value.sessionId, p.value.harness)
-              if (title) p.value.title = Array.from(title).slice(0, 180).join('')
-            }
             let result: unknown
             if (p.operation === 'agent') {
               const prepared = (await this.request('agentPrepare', p.value)) as {
+                projectId?: string
                 name: string
                 args: { query?: unknown }
               }
@@ -153,9 +149,15 @@ export class MemoryService {
                 prepared.name === 'search_project_memory'
                   ? await this.semantic.query(prepared.args.query)
                   : undefined
-              result = await this.request('agent', { ...p.value, queryVector })
+              result = await this.request('agent', {
+                ...p.value,
+                arguments: prepared.projectId
+                  ? { ...prepared.args, projectId: prepared.projectId }
+                  : prepared.args,
+                queryVector,
+              })
             } else {
-              result = await this.call('capture', p.value)
+              result = !!(await this.call('capture', p.value))
             }
             if (!this.stopping) socket.end(JSON.stringify({ result }) + '\n')
           } catch {

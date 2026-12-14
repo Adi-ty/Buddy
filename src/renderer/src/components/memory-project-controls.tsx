@@ -4,12 +4,61 @@ import type { MemoryProject } from '@shared/memory'
 import { Button } from './ui/button'
 import { Select } from './ui/select'
 
+export function MemoryAgentAccess({
+  active,
+  busy,
+  onCopy,
+  onRevoke,
+}: {
+  active: boolean
+  busy: boolean
+  onCopy: () => void
+  onRevoke: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <section aria-label="Agent memory access" className="mb-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Plug /> Use in your agent
+        </Button>
+        {active && (
+          <span className="text-xs text-muted-foreground">Read access allowed · All projects</span>
+        )}
+      </div>
+      {open && (
+        <div className="mt-3 space-y-3 rounded-2xl border border-border bg-card p-4 text-sm">
+          <h2 className="font-medium">One local MCP connection for all projects</h2>
+          <p className="max-w-prose text-muted-foreground">
+            Connected agents can read current and future projects, including unconfirmed notes.
+            Retrieved text may go to the agent’s model provider. Capture stays separate for each
+            project.
+          </p>
+          <p className="max-w-prose">
+            Add the configuration to your agent’s MCP settings and restart the agent. Keep Buddy
+            running. Ask your agent to list projects or search a project by name.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={busy} onClick={onCopy}>
+              <Copy /> Copy MCP configuration
+            </Button>
+            {active && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={onRevoke}>
+                Revoke agent access
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function MemoryProjectControls({
   project,
   busy,
   onCapture,
   onRetention,
-  onCopy,
   onRevoke,
   onForget,
 }: {
@@ -17,11 +66,10 @@ export function MemoryProjectControls({
   busy: boolean
   onCapture: (enabled: boolean) => void
   onRetention: (days: number) => void
-  onCopy: () => void
   onRevoke: () => void
   onForget: () => void
 }) {
-  const [panel, setPanel] = useState<'agent' | 'settings' | null>(null)
+  const [panel, setPanel] = useState<'settings' | null>(null)
   const id = useId()
   return (
     <section
@@ -59,17 +107,10 @@ export function MemoryProjectControls({
         </span>
       </label>
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-expanded={panel === 'agent'}
-          aria-controls={`${id}-agent`}
-          onClick={() => setPanel(panel === 'agent' ? null : 'agent')}
-        >
-          <Plug /> Use in your agent
-        </Button>
         {project.agentAccess && (
-          <span className="text-xs text-muted-foreground">Read access allowed</span>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onRevoke}>
+            Revoke project-only connection
+          </Button>
         )}
         <Button
           size="sm"
@@ -81,39 +122,6 @@ export function MemoryProjectControls({
         >
           <Settings /> Project settings
         </Button>
-      </div>
-      <div
-        id={`${id}-agent`}
-        hidden={panel !== 'agent'}
-        className="mt-4 space-y-4 border-t border-border pt-4"
-      >
-        <div>
-          <h2 className="text-sm font-medium">Let your agent read this project’s memory</h2>
-          <p className="mt-1 max-w-prose text-xs leading-5 text-muted-foreground">
-            Set up once for this project. Buddy must be running when the agent retrieves memory.
-          </p>
-        </div>
-        <ol className="list-decimal space-y-2 pl-4 text-sm leading-6">
-          <li>Copy the MCP configuration generated for this Mac and project.</li>
-          <li>
-            Add it to your agent’s local MCP settings for this project, then restart the agent.
-          </li>
-          <li>Ask: “Read this project’s latest handoff from Buddy.”</li>
-        </ol>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={onCopy}>
-            <Copy /> Copy MCP configuration
-          </Button>
-          {project.agentAccess && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={onRevoke}>
-              Revoke agent access
-            </Button>
-          )}
-        </div>
-        <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-          Access is read-only, including unconfirmed handoffs. Retrieved text goes to your agent and
-          its model provider. Memory is not automatically added to every conversation.
-        </p>
       </div>
       <div
         id={`${id}-settings`}

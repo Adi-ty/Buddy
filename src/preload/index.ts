@@ -17,6 +17,7 @@ const api: BuddyAPI = {
     forget: (value) => ipcRenderer.invoke(IPC.memory, 'forget', value),
     configure: (value) => ipcRenderer.invoke(IPC.memory, 'configure', value),
     removeProject: (value) => ipcRenderer.invoke(IPC.memory, 'removeProject', value),
+    globalAccess: () => ipcRenderer.invoke(IPC.memory, 'globalAccess'),
     copyAgentConfig: (value) => ipcRenderer.invoke(IPC.memory, 'copyAgentConfig', value),
     revokeAgentAccess: (value) => ipcRenderer.invoke(IPC.memory, 'revokeAgentAccess', value),
   },

@@ -102,3 +102,15 @@ test('duplicate final-reply hooks have a stable receipt identity', (t) => {
     memoryCapture('claude-code', { ...hook, session_id: 'another' }, grants).eventId,
   )
 })
+
+test('selected notes exclude credentials in common log and config formats', async () => {
+  const { selectedNote } = await import('../integrations/memory-capture.mjs')
+  for (const text of [
+    '{"password":"example-secret"}',
+    'Authorization: Bearer abcd123456',
+    'postgres://user:private@localhost/db',
+    'refresh_token=somevalue',
+  ]) {
+    assert.equal(selectedNote('BUDDY_MEMORY: ' + text), null)
+  }
+})

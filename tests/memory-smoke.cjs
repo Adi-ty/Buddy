@@ -250,7 +250,17 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
   const client = new Client({ name: 'buddy-smoke', version: '1' })
   try {
     await client.connect(transport)
-    assert.equal((await client.listTools()).tools.length, 3)
+    assert.equal((await client.listTools()).tools.length, 4)
+    const listed = await client.callTool({ name: 'list_memory_projects', arguments: {} })
+    assert.deepEqual(JSON.parse(listed.content[0].text).result, [
+      { id: project.id, name: project.name, isDefault: true },
+    ])
+    const detail = await client.callTool({
+      name: 'read_memory_source',
+      arguments: { projectId: project.id, id: saved.id },
+    })
+    assert.equal(JSON.parse(detail.content[0].text).result.source.originalWithheld, true)
+    assert(!detail.content[0].text.includes(save.body))
     const result = await client.callTool({
       name: 'search_project_memory',
       arguments: { query: 'ownership' },

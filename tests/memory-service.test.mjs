@@ -59,16 +59,13 @@ test('worker serializes opt in, capture and pause; restart retains data and revo
     title: 'Handoff',
     body: 'Leave the ownership checks in main.',
   }
-  assert.equal(
-    (await send(connection.socket, { operation: 'capture', value: input })).result.confirmed,
-    false,
-  )
+  assert.equal((await send(connection.socket, { operation: 'capture', value: input })).result, true)
   await service.call('configure', { projectId: project.id, capture: false })
   await service.refreshCapture()
   assert.equal(
     (await send(connection.socket, { operation: 'capture', value: { ...input, eventId: 'late' } }))
       .result,
-    null,
+    false,
   )
   const configPath = join(dir, 'memory', 'agent-' + project.id + '.json')
   mkdirSync(configPath)
@@ -125,7 +122,7 @@ test('semantic worker cancellation, restart, and authorization after in-flight q
     });
   `,
   )
-  let service = new MemoryService(dir, pathToFileURL(worker), undefined, pathToFileURL(embedding))
+  let service = new MemoryService(dir, pathToFileURL(worker), pathToFileURL(embedding))
   t.after(async () => {
     await service.dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -170,7 +167,7 @@ test('semantic worker cancellation, restart, and authorization after in-flight q
   await new Promise((resolve) => setTimeout(resolve, 100))
   assert.equal((await service.searchStatus()).phase, 'off')
   await service.dispose()
-  service = new MemoryService(dir, pathToFileURL(worker), undefined, pathToFileURL(embedding))
+  service = new MemoryService(dir, pathToFileURL(worker), pathToFileURL(embedding))
   await service.start()
   assert.equal((await service.searchStatus()).enabled, false)
 })

@@ -177,3 +177,26 @@ test('a v1 database migrates without changing sources or agent grants; incompati
     migrated.close()
   }
 })
+
+test('sharing filters whole memories before semantic ranking and limits workflow recall to confirmed notes', (t) => {
+  const { db, a, index, save } = fixture(t)
+  const hidden = save(a, 'password=some-private-data')
+  const pending = db.workflowNote({
+    projectId: a.id,
+    title: 'Ownership',
+    body: 'Unconfirmed handoff',
+    sessionId: 's',
+    eventId: 'e',
+    harness: 'codex',
+    selected: true,
+  })
+  index(hidden)
+  index(pending)
+  const query = { projectId: a.id, query: 'architecture', vector: vector(), forAgent: true }
+  assert.deepEqual(
+    db.retrieve(query).items.map((i) => i.id),
+    [pending.id],
+  )
+  assert.equal(db.retrieve({ ...query, confirmedOnly: true }).total, 0)
+  assert.equal(db.retrieve({ ...query, forAgent: false }).total, 2)
+})

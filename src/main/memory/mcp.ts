@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { connect } from 'node:net'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -25,6 +26,8 @@ function forward(name: string, args: unknown): Promise<unknown> {
     try {
       const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8'))
       const connection = JSON.parse(readFileSync(config.connection, 'utf8'))
+      if (typeof connection.socket !== 'string' || !isAbsolute(connection.socket)) return fail()
+      const cwd = process.cwd()
       socket = connect(connection.socket)
       socket.setEncoding('utf8')
       socket.once('error', fail)
@@ -35,7 +38,12 @@ function forward(name: string, args: unknown): Promise<unknown> {
         socket!.end(
           JSON.stringify({
             operation: 'agent',
-            value: { credential: config.credential, name, arguments: args ?? {} },
+            value: {
+              credential: config.credential,
+              cwd,
+              name,
+              arguments: args ?? {},
+            },
           }) + '\n',
         ),
       )
@@ -94,7 +102,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       content: [
         {
           type: 'text',
-          text: 'Memory unavailable or access revoked. Open Buddy and check this project’s agent connection.',
+          text: 'Use list_memory_projects and pass a valid projectId. If unavailable, check agent access in Buddy.',
         },
       ],
     }

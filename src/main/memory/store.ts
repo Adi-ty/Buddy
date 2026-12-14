@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path'
+import { sensitive } from '../../../integrations/memory-capture.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { getLoadablePath } from 'sqlite-vec'
 import { EMBEDDING_MODEL, vectorBytes } from './model'
@@ -62,12 +63,16 @@ export class MemoryStore {
       /* Keyword search remains usable when the native extension is unavailable. */
     }
     this.db.enableLoadExtension(false)
+    // Check the complete live note before ranking or slicing excerpts.
+    this.db.function('shareable', { deterministic: true }, (title, body) =>
+      Number(!sensitive(String(title)) && !sensitive(String(body))),
+    )
     chmodSync(path, 0o600)
     this.db.exec(
       'PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=1000;',
     )
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
-    if (version > 2) {
+    if (version > 3) {
       this.db.close()
       throw new Error('Memory was created by a newer Buddy version.')
     }
@@ -117,6 +122,11 @@ export class MemoryStore {
       INSERT INTO memory_settings(id) VALUES(1);
       PRAGMA user_version=2;
       COMMIT;`)
+    if (version < 3)
+      this.db.exec(`BEGIN;
+        ALTER TABLE memory_settings ADD COLUMN agent_token TEXT;
+        PRAGMA user_version=3;
+        COMMIT;`)
     this.prune()
   }
   private transaction<T>(fn: () => T): T {
@@ -270,7 +280,7 @@ export class MemoryStore {
     const terms = queryTerms(p.query)
     if (p.query.trim() && !terms.length) return { items: [], total: 0 }
     const match = terms.map((t) => `"${t}"`).join(' OR ')
-    const where = `project_id=? ${p.includeSuperseded ? '' : 'AND superseded=0'} ${p.kind ? 'AND kind=?' : ''} ${match ? 'AND memory_search MATCH ?' : ''}`
+    const where = `project_id=? ${p.confirmedOnly ? 'AND confirmed=1' : ''} ${p.forAgent ? 'AND shareable(memories.title,memories.body)' : ''} ${p.includeSuperseded ? '' : 'AND superseded=0'} ${p.kind ? 'AND kind=?' : ''} ${match ? 'AND memory_search MATCH ?' : ''}`
     const args = [
       String(project.id),
       ...(p.kind ? [String(p.kind)] : []),
@@ -345,6 +355,7 @@ export class MemoryStore {
       title = text(p.title, 'title', 200)
     const sessionId = text(p.sessionId, 'session ID', 128),
       eventId = text(p.eventId, 'event ID', 128)
+    if (sensitive(body) || sensitive(title) || sensitive(sessionId)) return null
     const hash = createHash('sha256')
       .update(JSON.stringify([sessionId, eventId]))
       .digest('hex')
@@ -417,27 +428,60 @@ export class MemoryStore {
     if (Number(result.changes) > 0) this.compact()
   }
   grantAgent(value: unknown): { projectId: string; token: string } {
+    if (value === 'all') {
+      const credential = token()
+      this.db.prepare('UPDATE memory_settings SET agent_token=? WHERE id=1').run(credential)
+      return { projectId: 'all', token: credential }
+    }
     const p = this.project(value),
       credential = token()
     this.db.prepare('UPDATE projects SET agent_token=? WHERE id=?').run(credential, String(p.id))
     return { projectId: String(p.id), token: credential }
   }
   rollbackAgent(credential: { projectId: string; token: string }): void {
+    if (credential.projectId === 'all') {
+      this.db
+        .prepare('UPDATE memory_settings SET agent_token=NULL WHERE agent_token=?')
+        .run(credential.token)
+      return
+    }
     // A later grant may already have replaced the failed credential.
     this.db
       .prepare('UPDATE projects SET agent_token=NULL WHERE id=? AND agent_token=?')
       .run(credential.projectId, credential.token)
   }
+  globalAccess(): boolean {
+    return !!this.db
+      .prepare('SELECT agent_token IS NOT NULL AS active FROM memory_settings WHERE id=1')
+      .get()!.active
+  }
   revokeAgent(value: unknown): void {
+    if (value === 'all') {
+      this.db.exec('UPDATE memory_settings SET agent_token=NULL WHERE id=1')
+      return
+    }
     const p = this.project(value)
     this.db.prepare('UPDATE projects SET agent_token=NULL WHERE id=?').run(String(p.id))
   }
   authorize(value: unknown): string {
-    const p = object(value),
-      project = this.project(p.projectId)
-    if (!sameToken(p.token, project.agent_token))
+    const p = object(value)
+    const scope =
+      p.projectId === 'all'
+        ? this.db.prepare('SELECT agent_token FROM memory_settings WHERE id=1').get()!
+        : this.project(p.projectId)
+    if (!sameToken(p.token, scope.agent_token))
       throw new Error('Memory access is not authorized. Reconnect from Buddy.')
-    return String(project.id)
+    return String(p.projectId)
+  }
+  agentProjects(value: unknown, cwd: unknown) {
+    const scope = this.authorize(value)
+    const directory = typeof cwd === 'string' && isAbsolute(cwd) ? cwd : undefined
+    const projects = this.projects().filter((p) => scope === 'all' || p.id === scope)
+    return projects.map(({ id, name, root }) => ({
+      id,
+      name,
+      isDefault: projects.length === 1 || (!!directory && within(root, directory)),
+    }))
   }
   indexStatus() {
     const row = this.db
@@ -533,6 +577,8 @@ export class MemoryStore {
     const projectId = String(p.projectId)
     const where =
       'm.project_id=? AND m.superseded=0 AND c.revision=m.revision AND c.model=?' +
+      (p.confirmedOnly ? ' AND m.confirmed=1' : '') +
+      (p.forAgent ? ' AND shareable(m.title,m.body)' : '') +
       (p.kind ? ' AND m.kind=?' : '')
     const args = [projectId, EMBEDDING_MODEL.identity, ...(p.kind ? [String(p.kind)] : [])]
     const candidates = new Map<string, MemoryItem>()

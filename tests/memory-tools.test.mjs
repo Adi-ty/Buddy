@@ -43,3 +43,63 @@ test('MCP tools require a live project grant, reject caller scope overrides, and
   db.revokeAgent(p.id)
   assert.throws(() => call('get_project_handoff'), /authorized/i)
 })
+
+test('one read-only connection discovers current and future projects with explicit scope and safe sources', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'buddy-shared-'))
+  const db = new MemoryStore(join(dir, 'memory.sqlite'))
+  t.after(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const add = (name) => {
+    const path = join(dir, name)
+    mkdirSync(path)
+    return db.addProject(path)
+  }
+  const a = add('first')
+  const credential = db.grantAgent('all')
+  const call = (name, args = {}, cwd = a.root) =>
+    agentRequest(db, { name, credential, cwd, arguments: args })
+  assert.equal(db.globalAccess(), true)
+  const b = add('second')
+  const listed = call('list_memory_projects')
+  assert.deepEqual(listed, [
+    { id: a.id, name: a.name, isDefault: true },
+    { id: b.id, name: b.name, isDefault: false },
+  ])
+  assert.throws(() => call('search_project_memory', { query: '' }, dir), /project argument/)
+  const projectId = b.id
+  const original = db.save({
+    projectId,
+    title: 'Previous title',
+    kind: 'handoff',
+    body: 'Remove this private line',
+  })
+  const current = db.save({ ...original, title: 'Design', body: 'Keep ownership local' })
+  const hidden = db.save({
+    projectId,
+    title: 'Design',
+    kind: 'handoff',
+    body: 'Authorization: Bearer sample-token-123',
+  })
+  assert.equal(call('get_project_handoff').total, 0)
+  assert.equal(call('get_project_handoff', { projectId }).total, 1)
+  assert.equal(
+    call('search_project_memory', { projectId, query: 'ownership' }).items[0].id,
+    current.id,
+  )
+  const detail = call('read_memory_source', { projectId, id: current.id })
+  assert.equal(detail.body, current.body)
+  assert.equal(detail.source.originalWithheld, true)
+  assert.doesNotMatch(JSON.stringify(detail), /Previous title|private line/)
+  assert.throws(() => call('read_memory_source', { projectId, id: hidden.id }), /not found/)
+  db.save({ ...current, superseded: true })
+  assert.throws(() => call('read_memory_source', { projectId, id: current.id }), /not found/)
+  assert.throws(() => call('save_memory', { projectId }), /tool/)
+  db.removeProject(projectId)
+  assert.equal(call('list_memory_projects').length, 1)
+  assert.throws(() => call('get_project_handoff', { projectId }), /project argument/)
+  db.revokeAgent('all')
+  assert.equal(db.globalAccess(), false)
+  assert.throws(() => call('list_memory_projects'), /authorized/)
+})

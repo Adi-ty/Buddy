@@ -13,7 +13,7 @@ import { Button } from './ui/button'
 import { Select } from './ui/select'
 import { Notice } from './ui/notice'
 import { ConfirmDialog } from './ui/confirm-dialog'
-import { MemoryProjectControls } from './memory-project-controls'
+import { MemoryAgentAccess, MemoryProjectControls } from './memory-project-controls'
 import { useNotice } from '@/lib/use-notice'
 
 const labels: Record<MemoryKind, string> = {
@@ -200,6 +200,7 @@ function MemoryEditor({
 export function MemoryPage() {
   const [projects, setProjects] = useState<MemoryProject[]>([])
   const [projectId, setProjectId] = useState('')
+  const [globalAccess, setGlobalAccess] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<MemoryKind | ''>('')
@@ -210,7 +211,9 @@ export function MemoryPage() {
   const [busy, setBusy] = useState(false)
   const [detail, setDetail] = useState<MemoryDetail | null>(null)
   const [editing, setEditing] = useState(false)
-  const [confirm, setConfirm] = useState<'forget' | 'project' | 'capture' | 'revoke' | null>(null)
+  const [confirm, setConfirm] = useState<
+    'forget' | 'project' | 'capture' | 'revoke' | 'global' | null
+  >(null)
   const [refresh, setRefresh] = useState(0)
   const request = useRef(0)
   const { notice, reportError, setNotice, clearNotice } = useNotice()
@@ -219,7 +222,11 @@ export function MemoryPage() {
   const project = projects.find((p) => p.id === projectId)
   const showFilters = !!(project?.count || results.total || query || kind || showHistory)
   const loadProjects = useCallback(async () => {
-    const list = await window.buddy.memory.projects()
+    const [list, access] = await Promise.all([
+      window.buddy.memory.projects(),
+      window.buddy.memory.globalAccess(),
+    ])
+    setGlobalAccess(access)
     setProjects(list)
     setProjectId((current) => (list.some((p) => p.id === current) ? current : (list[0]?.id ?? '')))
     setLoaded(true)
@@ -324,6 +331,7 @@ export function MemoryPage() {
         resetView()
       }
       if (confirm === 'capture') await window.buddy.memory.configure({ projectId, capture: true })
+      if (confirm === 'global') await window.buddy.memory.revokeAgentAccess('all')
       if (confirm === 'revoke') await window.buddy.memory.revokeAgentAccess(projectId)
       setConfirm(null)
       await reload()
@@ -341,6 +349,26 @@ export function MemoryPage() {
         </Button>
       </PageHeading>
       <Notice className="mb-4" message={notice} />
+      {loaded && (
+        <MemoryAgentAccess
+          active={globalAccess}
+          busy={busy}
+          onRevoke={() => setConfirm('global')}
+          onCopy={() =>
+            void action(async () => {
+              try {
+                await window.buddy.memory.copyAgentConfig('all')
+              } finally {
+                await reload()
+              }
+              setNotice({
+                error: false,
+                text: 'Configuration copied. Add it to your agent’s MCP settings.',
+              })
+            })
+          }
+        />
+      )}
       {!loaded ? (
         <p role="status" className="text-sm text-muted-foreground">
           Opening memory…
@@ -434,19 +462,6 @@ export function MemoryPage() {
                     void action(async () => {
                       await window.buddy.memory.configure({ projectId, retentionDays })
                       await reload()
-                    })
-                  }
-                  onCopy={() =>
-                    void action(async () => {
-                      try {
-                        await window.buddy.memory.copyAgentConfig(projectId)
-                      } finally {
-                        await reload()
-                      }
-                      setNotice({
-                        error: false,
-                        text: 'Configuration copied. Add it to your agent’s local project settings.',
-                      })
                     })
                   }
                   onRevoke={() => setConfirm('revoke')}
@@ -618,14 +633,14 @@ export function MemoryPage() {
               ? 'Ask agents what to remember?'
               : confirm === 'project'
                 ? 'Forget this project’s memory?'
-                : confirm === 'revoke'
+                : confirm === 'global' || confirm === 'revoke'
                   ? 'Revoke agent access?'
                   : 'Forget this memory?'
           }
           action={
             confirm === 'capture'
               ? 'Enable capture'
-              : confirm === 'revoke'
+              : confirm === 'global' || confirm === 'revoke'
                 ? 'Revoke access'
                 : 'Forget'
           }
@@ -638,9 +653,11 @@ export function MemoryPage() {
             ? `Adds a reminder to Claude Code and Codex prompts in ${project?.name ?? 'this project'} and its subfolders. Only marked notes are saved locally. Notes may contain sensitive information. Install or update the observers in Integrations.`
             : confirm === 'project'
               ? 'Deletes saved memories and sources, stops capture, and revokes agent access. Original agent conversations and external backups are unchanged.'
-              : confirm === 'revoke'
-                ? 'Connected agents will no longer be able to read this project’s memory. You can reconnect them later.'
-                : 'Deletes this memory and its stored source. This cannot be undone.'}
+              : confirm === 'global'
+                ? 'Disconnects the all-project MCP connection. Older project-only connections remain active until revoked separately.'
+                : confirm === 'revoke'
+                  ? 'Disconnects the older project-only connection. All-project access is separate.'
+                  : 'Deletes this memory and its stored source. This cannot be undone.'}
         </ConfirmDialog>
       )}
     </>

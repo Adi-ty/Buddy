@@ -690,3 +690,45 @@ test('only accepted transitions deliver replies and process exit respects change
   assert.deepEqual(replies, ['', ''])
   dispose()
 })
+
+test('optional memory failure preserves the next handoff and recall remains project specific', async (t) => {
+  const { db, runner, plan, deps, calls } = fixture(t)
+  plan.recall = true
+  plan.steps.length = 2
+  const note = {
+    projectId: plan.projectId,
+    title: 'Ownership',
+    kind: 'note',
+    body: 'Use scoped ownership',
+  }
+  db.save(note)
+  db.save({ ...note, body: 'Authorization: Bearer private-token-value' })
+  const call = deps.memory.call
+  let searches = 0
+  deps.memory.call = async (method, arg) => {
+    if (method === 'search' && ++searches === 2) throw Error('Memory busy')
+    return call(method, arg)
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'complete')
+  assert.match(calls[0].prompt, /Use scoped ownership/)
+  assert.doesNotMatch(calls[0].prompt, /private-token-value/)
+  assert.ok(calls[0].prompt.includes(plan.projectId))
+  assert.match(calls[1].prompt, /ownership check/)
+  assert.ok(state.events.some((e) => e.message.includes('Memory search unavailable')))
+})
+
+test('a session that changes project during recall never receives the project notes', async (t) => {
+  const { runner, plan, deps, calls, source } = fixture(t)
+  plan.recall = true
+  const call = deps.memory.call
+  deps.memory.call = async (method, arg) => {
+    const result = await call(method, arg)
+    if (method === 'search') source.cwd = tmpdir()
+    return result
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'failed')
+  assert.match(state.error, /scope changed/)
+  assert.equal(calls.length, 0)
+})

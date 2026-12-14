@@ -7,7 +7,7 @@ export const memoryInstruction =
   'Before finishing, ask yourself whether this work settled a durable project decision, constraint or gotcha that a teammate cannot infer from the code. Only if so, end your answer with one line "BUDDY_MEMORY: <fact and why>" (max 600 characters). Omit secrets, personal data, routine progress and transient details. Otherwise add nothing.'
 
 export function sensitive(text) {
-  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?\S{6,}|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{10,}/i.test(
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|password|secret)["']?[ \t]*[:=][ \t]*["']?[^\s"']{6,}|\bBearer[ \t]+[\w.~+/-]{8,}|\b\w+:\/\/[^\s/:@]+:[^\s/@]+@|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{10,}/i.test(
     text,
   )
 }
@@ -99,7 +99,7 @@ export function captureMemory(configPath, harness, hook, at) {
         })
       }
       const value = memoryCapture(harness, hook, config.grants, at)
-      if (!value || typeof config.socket !== 'string') return done()
+      if (!value || typeof config.socket !== 'string' || !isAbsolute(config.socket)) return done()
       socket = connect(config.socket)
       socket.once('error', done)
       socket.once('data', done)

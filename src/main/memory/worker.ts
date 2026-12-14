@@ -5,6 +5,7 @@ import { agentRequest, prepareAgentRequest } from './tools'
 const store = new MemoryStore(workerData.path)
 const methods = [
   'projects',
+  'globalAccess',
   'addProject',
   'search',
   'read',
