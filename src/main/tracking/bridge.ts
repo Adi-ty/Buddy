@@ -45,6 +45,14 @@ export class ObservationBridge {
       this.publish()
     }
   }
+  private launches = new Map<string, (event: Observation) => void>()
+  onLaunch(attempt: string, receive: (event: Observation) => void) {
+    if (this.launches.has(attempt)) throw new Error('Duplicate workflow launch.')
+    this.launches.set(attempt, receive)
+    return () => {
+      this.launches.delete(attempt)
+    }
+  }
   // A child may exit without its final hook. Only reconcile a prompt
   // positively attributed to this exact invocation, never an external turn.
   private attempts = new Map<string, Observation | null>()
@@ -80,11 +88,13 @@ export class ObservationBridge {
       event.turnActive === false ||
       event.status === 'completed' ||
       event.status === 'interrupted'
-    if (prompt || ended || event.event === 'SessionStart') {
+    if (!reduced?.replyOnly && (prompt || ended || event.event === 'SessionStart')) {
       for (const [key, owned] of this.attempts)
         if (owned && owned.harness === event.harness && owned.sessionId === event.sessionId)
           this.attempts.set(key, null)
     }
+    if (!packet.background && packet.attempt && (prompt || event.event === 'SessionStart'))
+      this.launches.get(packet.attempt)?.(event)
     if (prompt && packet.background && packet.attempt && this.attempts.has(packet.attempt))
       this.attempts.set(packet.attempt, event)
     if (prompt && packet.externalPrompt && !packet.background) this.externalPrompt?.(id)
@@ -98,6 +108,8 @@ export class ObservationBridge {
       watch.receive(effective, '')
       return
     }
+    // Native completion updates status. Only the Stop hook carries the answer.
+    if (event.source === 'app-server') return
     if (reduced && reduced.status !== 'completed') return
     if (event.status !== 'completed' && !(event.idleCompletesTurn && reduced?.completedNow)) return
     const text =
@@ -111,6 +123,7 @@ export class ObservationBridge {
       | {
           status: string
           completedNow: boolean
+          replyOnly?: boolean
           turnActive?: boolean
           parentId: string | null
           cwd: string | null

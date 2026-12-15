@@ -15,6 +15,10 @@ import type { BuddySnapshot, SessionRecord } from '@shared/contracts'
 import type { MemoryProject } from '@shared/memory'
 import {
   activeWorkflow,
+  canRestartReview,
+  canLinkSession,
+  validSession,
+  sessionOwner,
   type Workflow,
   type WorkflowState,
   type WorkflowStep,
@@ -39,7 +43,14 @@ function draft(projectId: string, source?: string): Workflow {
     projectId,
     recall: false,
     rounds: 1,
-    steps: [{ target: source ?? 'new:codex', prompt: source ? summarize : '', save: false }],
+    steps: [
+      {
+        target: source ?? 'new:codex',
+        prompt: source ? summarize : '',
+        save: false,
+        interactive: true,
+      },
+    ],
   }
 }
 export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
@@ -51,6 +62,10 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   const [plan, setPlan] = useState<Workflow>(() => draft(''))
   const [run, setRun] = useState<WorkflowState | null>(null)
   const [runs, setRuns] = useState<Awaited<ReturnType<typeof window.buddy.runs>>>([])
+  const [sessionInput, setSessionInput] = useState('')
+  const linking = run && canLinkSession(run)
+  const sessionId = linking ? sessionInput.trim() : undefined
+  const linkReady = !!run?.agent && validSession(run.agent, sessionId)
   const [handoff, setHandoff] = useState('')
   const [now, setNow] = useState(Date.now())
   const [busy, setBusy] = useState(true)
@@ -62,29 +77,33 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       .querySelector('[data-workflow-node="' + i + '"]')
       ?.scrollIntoView({ block: 'nearest', inline: 'center' })
   }, [i])
+  useEffect(() => {
+    if (run && activeWorkflow(run)) setSelected(run.index)
+  }, [run?.id, run?.index])
   const running = activeWorkflow(run)
   const project = projects.find((p) => p.id === plan.projectId)
   const available = project
-    ? sessions.filter(
-        (s) =>
-          belongs(project, s) &&
-          (s.harness === 'opencode'
-            ? /^ses_[a-zA-Z0-9_-]+$/
-            : /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
-          ).test(s.providerSessionId),
-      )
+    ? sessions.filter((s) => belongs(project, s) && validSession(s.harness, s.providerSessionId))
     : []
   const active = (s: SessionRecord) =>
     s.turnActive || s.status === 'working' || s.status === 'needs-attention'
   const linked = available.find((s) => s.id === step.target)
-  const liveSession = sessions.find((s) => s.id === run?.agent + ':' + run?.session)
-  const claudeReady = snapshot.harnesses.some(
-    (h) => h.id === 'claude-code' && h.observer === 'installed',
-  )
+  const liveSession = sessions.find((s) => s.id === run?.agent + ':' + (run?.session ?? sessionId))
+  const observerReady = (agent: string | undefined) =>
+    snapshot.harnesses.some((h) => h.id === agent && h.observer === 'installed')
+  function resolvedTarget(index: number) {
+    const owner = sessionOwner(plan.steps, index)
+    return owner === undefined ? '' : plan.steps[owner]!.target
+  }
+  function stepAgent(index: number) {
+    const target = resolvedTarget(index)
+    return target.startsWith('new:') ? target.slice(4) : target.split(':')[0]!
+  }
 
   useEffect(() => {
+    setSessionInput('')
     setHandoff(run?.preview ?? '')
-  }, [run?.id, run?.preview])
+  }, [run?.id, run?.index, run?.round, run?.preview, run?.results.length])
   async function addProject(from?: SessionRecord) {
     setBusy(true)
     try {
@@ -151,7 +170,6 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
         setProjects(list)
         setRun(status)
         const next = draft(selected?.id ?? '', session?.id)
-        if (session?.harness === 'claude-code') next.steps[0]!.interactive = claudeReady
         if (session && active(session)) {
           next.steps[0]!.observe = true
           next.steps[0]!.prompt = ''
@@ -208,11 +226,13 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
         op === 'start' || op === 'save' ? plan : undefined,
         {
           id: run?.id,
+          sessionId: op === 'accept' || op === 'watch' ? sessionId : undefined,
           reply: op === 'accept' ? handoff : undefined,
           index,
         },
       )
       setRun(state)
+      if (state) setPlan(state.plan)
       setRuns(await window.buddy.runs())
       if (op === 'clear' && source) {
         const session = sessions.find((s) => s.id === source)
@@ -258,9 +278,10 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
         },
         {
           name: 'Review changes',
+          interactive: true,
           target: 'new:claude-code',
           prompt:
-            '/code-review Check the diff for regressions and missing tests. Return actionable findings.',
+            'Review the implementation and diff for regressions and missing tests. Return actionable findings.',
           save: false,
           retries: 2,
         },
@@ -268,6 +289,10 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
     })
     setSelected(1)
   }
+  const needsObserver = plan.steps.some(
+    (step, index) =>
+      step.target && (step.interactive || step.observe) && !observerReady(stepAgent(index)),
+  )
   const ready =
     !!project &&
     plan.steps.every(
@@ -284,18 +309,15 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       ...plan,
       steps: [
         ...plan.steps,
-        { target: 'new:claude-code', prompt: '', save: false, interactive: claudeReady },
+        { target: 'new:claude-code', prompt: '', save: false, interactive: true },
       ],
     })
   }
   function card(node: WorkflowStep, index: number) {
-    let target = node.target
-    while (target.startsWith('step:')) target = plan.steps[Number(target.slice(5))]?.target ?? ''
+    const target = resolvedTarget(index)
     const session = available.find((s) => s.id === target)
-    const agent = harnessFor(
-      snapshot,
-      target.startsWith('new:') ? target.slice(4) : target.split(':')[0]!,
-    )
+    const sessionId = run?.sessions[index] ?? (run?.index === index ? run.session : undefined)
+    const agent = harnessFor(snapshot, stepAgent(index))
     const count = run?.results.filter((r) => r.index === index).length
     const status =
       run?.index === index
@@ -333,9 +355,11 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium">{agent.name}</span>
               <span className="block truncate text-[11px] text-muted-foreground">
-                {node.target.startsWith('step:')
-                  ? 'Step ' + (Number(node.target.slice(5)) + 1) + ' session'
-                  : (session?.name ?? (target ? 'New session' : 'Choose session'))}
+                {sessionId
+                  ? 'Session · ' + sessionId.slice(0, 8)
+                  : node.target.startsWith('step:')
+                    ? 'Step ' + (Number(node.target.slice(5)) + 1) + ' session'
+                    : (session?.name ?? (target ? 'New session' : 'Choose session'))}
               </span>
             </span>
             <span className="font-mono text-[10px] text-muted-foreground">
@@ -400,7 +424,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               {run.phase === 'draft' ? 'Delete template' : 'Clear run'}
             </Button>
           ) : (
-            <Button disabled={!ready || busy} onClick={() => void action('start')}>
+            <Button disabled={!ready || busy || needsObserver} onClick={() => void action('start')}>
               <Play />
               Run workflow
             </Button>
@@ -429,6 +453,14 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               size="sm"
               variant="outline"
               onClick={() => {
+                setPlan({
+                  ...plan,
+                  steps: plan.steps.map((step) =>
+                    step.target.startsWith('new:') && step.interactive === undefined
+                      ? { ...step, interactive: true }
+                      : step,
+                  ),
+                })
                 setRun(null)
                 setLog(false)
               }}
@@ -450,6 +482,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
             Choose a session in this project for every unavailable step.
           </p>
         )}
+      {!run && needsObserver && (
+        <p className="mb-3 text-sm text-muted-foreground">
+          Install each agent’s observer in Integrations to track Terminal replies. To run a prompt
+          in the background, uncheck Open in Terminal on that step.
+        </p>
+      )}
       {error && (
         <p className="mb-4 text-sm text-error" role="alert">
           {error}
@@ -476,6 +514,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   : liveSession?.activity.at(-1)?.tool || run.activity || 'Waiting for agent'}
               </span>
             )}
+            {run.phase === 'running' && (
+              <span>
+                Background sessions may be hidden in the agent’s session picker. Take over here for
+                approvals.
+              </span>
+            )}
             {run.session && (
               <Button
                 size="sm"
@@ -483,11 +527,16 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 disabled={busy}
                 onClick={() => void action('copy', run.index)}
               >
-                Copy ID · {run.session.slice(-8)}
+                Copy ID · {run.session.slice(0, 8)}
               </Button>
             )}
             {running && run.phase === 'manual' && (
-              <span>Waiting for a final reply. Stop detaches Buddy and leaves Terminal open.</span>
+              <span>
+                {run.session
+                  ? 'Waiting for a final reply.'
+                  : 'Waiting for the agent to report its session ID. Check observer setup and trust in Terminal.'}{' '}
+                Stop detaches Buddy and leaves Terminal open.
+              </span>
             )}
             {run.phase === 'running' && run.session && (
               <Button
@@ -501,6 +550,16 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
             )}
             {!running && run.phase !== 'complete' && run.phase !== 'draft' && (
               <>
+                {canRestartReview(run) && observerReady(run.agent) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !!(liveSession && active(liveSession))}
+                    onClick={() => void action('restartReview')}
+                  >
+                    Restart review in a new Terminal session
+                  </Button>
+                )}
                 {run.recovery && run.session ? (
                   <span>Check the session before continuing.</span>
                 ) : (
@@ -510,7 +569,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                     variant="outline"
                     onClick={() => void action('retry')}
                   >
-                    Retry step
+                    {linking ? 'Run prompt again' : 'Retry step'}
                   </Button>
                 )}
                 {run.session && (
@@ -540,8 +599,30 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               </>
             )}
           </div>
-          {!running && run.session && run.phase !== 'complete' && (
-            <details className="mt-3" open={!!run.preview}>
+          {linking && (
+            <div className="mt-3 space-y-2">
+              <label className="block">
+                Paste the session ID from Terminal to continue without running the prompt again.
+                <input
+                  className="mt-2 block w-full rounded-lg border border-border bg-background p-2"
+                  aria-label="Terminal session ID"
+                  value={sessionInput}
+                  maxLength={128}
+                  onChange={(e) => setSessionInput(e.target.value)}
+                />
+              </label>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !linkReady}
+                onClick={() => void action('watch')}
+              >
+                Link and watch next reply
+              </Button>
+            </div>
+          )}
+          {!running && (run.session || linking) && run.phase !== 'complete' && (
+            <details className="mt-3" open={!!run.preview || !!linking}>
               <summary className="cursor-pointer">Review or replace handoff</summary>
               <p className="my-2 text-xs">
                 Confirm the work is finished. Only share safe context. For a review, start with
@@ -557,7 +638,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               />
               <Button
                 size="sm"
-                disabled={busy || !handoff.trim() || !!(liveSession && active(liveSession))}
+                disabled={
+                  busy ||
+                  (linking && !linkReady) ||
+                  !handoff.trim() ||
+                  !!(liveSession && active(liveSession))
+                }
                 onClick={() => void action('accept')}
               >
                 Use handoff and continue
@@ -747,9 +833,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   update(i, {
                     target,
                     observe: !i && !!session && !!active(session),
-                    interactive:
-                      claudeReady &&
-                      (target === 'new:claude-code' || session?.harness === 'claude-code'),
+                    interactive: true,
                   })
                 }}
               >
@@ -806,19 +890,24 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 Use current turn’s final reply without sending another prompt
               </label>
             )}
-            {!step.observe &&
-              (step.target === 'new:claude-code' || linked?.harness === 'claude-code') && (
-                <label className="block leading-5">
-                  <input
-                    type="checkbox"
-                    disabled={!claudeReady}
-                    checked={!!step.interactive}
-                    onChange={(e) => update(i, { interactive: e.target.checked })}
-                  />{' '}
-                  Open Claude in Terminal for approvals
-                  {!claudeReady ? ' (install observer first)' : ''}
-                </label>
-              )}
+            {!step.observe && step.target && (
+              <label className="block leading-5">
+                <input
+                  type="checkbox"
+                  aria-label={'Open in Terminal for step ' + (i + 1)}
+                  checked={!!step.interactive}
+                  onChange={(e) => update(i, { interactive: e.target.checked })}
+                />{' '}
+                Open in Terminal for approvals
+                {!observerReady(stepAgent(i)) ? ' (install observer first)' : ''}
+                {!step.interactive && (
+                  <span className="block text-xs text-muted-foreground">
+                    Background sessions may be hidden in the agent’s picker and cannot prompt you
+                    for permissions.
+                  </span>
+                )}
+              </label>
+            )}
             <label className="block">
               Prompt
               <textarea

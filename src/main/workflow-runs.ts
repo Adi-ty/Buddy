@@ -107,10 +107,11 @@ export class WorkflowRuns {
     }
     if (op === 'open' && Number.isInteger(options.index))
       return runner.openResult(options.index!, (key) => this.locks.has(key))
+    if (op === 'restartReview') return runner.restartReview()
     if (op === 'takeover' && runner.state?.phase === 'running') runner.transfer('takeover')
     else if (op === 'stop') runner.stop()
     else if (op === 'retry' || op === 'accept' || op === 'watch' || op === 'takeover')
-      runner.resume(op, options.reply)
+      runner.resume(op, options.reply, options.sessionId)
     else if (op !== 'status') throw new Error('Invalid workflow operation.')
     return runner.state
   }

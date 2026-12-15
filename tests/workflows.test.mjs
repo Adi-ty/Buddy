@@ -638,10 +638,12 @@ test('only accepted transitions deliver replies and process exit respects change
     (event) => {
       const key = event.harness + ':' + event.sessionId
       const before = store.get(key)
-      if (!store.apply(event)) return false
+      const applied = store.apply(event)
+      if (!applied) return false
       const record = store.get(key)
       return {
         ...record,
+        replyOnly: applied === 'reply-only',
         completedNow: before?.status !== 'completed' && record.status === 'completed',
       }
     },
@@ -667,8 +669,23 @@ test('only accepted transitions deliver replies and process exit respects change
   bridge.ingest(hook('Stop', { turnId: 'old' }), { finalReply: 'old' })
   assert.deepEqual(prompts, [id])
   assert.deepEqual(replies, [])
-  bridge.ingest({ ...hook('Stop', { turnId: 'active' }), source: 'app-server' })
-  assert.deepEqual(replies, [''])
+  const stop = hook('Stop', { turnId: 'active' })
+  const native = { ...hook('Stop', { turnId: 'active' }), source: 'app-server', at: stop.at + 1 }
+  bridge.ingest(native)
+  const completed = store.get(id)
+  assert.equal(completed.status, 'completed')
+  assert.deepEqual(replies, [])
+  bridge.ingest(hook('Stop', { at: stop.at, turnId: 'old' }), { finalReply: 'old' })
+  bridge.ingest(hook('Stop', { at: stop.at }), { finalReply: 'unknown' })
+  bridge.ingest(stop, { finalReply: 'Done' })
+  bridge.ingest(stop, { finalReply: 'duplicate' })
+  assert.deepEqual(replies, ['Done'])
+  assert.deepEqual(store.get(id), completed)
+  bridge.ingest({ ...hook('Interrupt', { turnId: 'active' }), source: 'app-server', at: native.at })
+  bridge.ingest(hook('Stop', { at: stop.at, turnId: 'active' }), { finalReply: 'after interrupt' })
+  assert.deepEqual(replies, ['Done', ''])
+  await delay(2)
+  replies.length = 0
   unwatch()
   for (const replaced of [false, true]) {
     await assert.rejects(
@@ -687,7 +704,7 @@ test('only accepted transitions deliver replies and process exit respects change
     bridge.ingest(
       hook('session.status', { harness: 'opencode', sessionId: 'ses_' + ids[1], status }),
     )
-  assert.deepEqual(replies, ['', ''])
+  assert.deepEqual(replies, [''])
   dispose()
 })
 
@@ -731,4 +748,258 @@ test('a session that changes project during recall never receives the project no
   assert.equal(await finish(state), 'failed')
   assert.match(state.error, /scope changed/)
   assert.equal(calls.length, 0)
+})
+
+test('an interrupted Claude skill review restarts in a fresh Terminal parent without replaying implementation', async (t) => {
+  const { deps, plan, root, ids, calls } = fixture(t)
+  plan.steps = [
+    { target: 'new:claude-code', prompt: 'Implement DDEV', save: false },
+    { ...plan.steps[1], prompt: '/code-review Check the DDEV setup', retries: 2 },
+  ]
+  const file = join(root, 'runs.sqlite')
+  let received
+  deps.watch = (key, callback) => {
+    received = callback
+    return () => {}
+  }
+  deps.turn = async (turn) => {
+    calls.push(turn)
+    if (calls.length === 1) return { session: ids[0], reply: 'DDEV implemented' }
+    turn.onSession(ids[1])
+    // Simulate Buddy exiting after the reviewer linked but before its verdict.
+    return new Promise(() => {})
+  }
+  const first = new WorkflowRuns(file, deps)
+  const state = first.command('start', plan)
+  for (let n = 0; n < 100 && !state.sessions[1]; n++) await delay(10)
+  assert.equal(state.phase, 'running')
+  assert.equal(state.sessions[1], ids[1])
+  assert.equal(state.index, 1)
+  assert.equal(calls[1].session, undefined)
+  assert.match(calls[1].name, /step 2 review/)
+  assert.doesNotMatch(calls[1].prompt, /^\//)
+  assert.match(calls[1].prompt, /code-review/)
+  let opened
+  deps.open = async (turn, fresh) => {
+    opened = turn
+    assert.equal(fresh, true)
+    assert.notEqual(turn.session, ids[1])
+    assert.match(turn.prompt, /DDEV implemented/)
+    assert.match(turn.prompt, /BUDDY_REVIEW/)
+    received(root, null, 'BUDDY_REVIEW: APPROVED\nChecks passed')
+  }
+  const reopened = new WorkflowRuns(file, deps)
+  const recovered = reopened.command('restartReview')
+  assert.equal(await finish(recovered), 'complete', recovered.error)
+  assert.equal(calls.length, 2)
+  assert.equal(recovered.sessions[0], ids[0])
+  assert.equal(recovered.sessions[1], opened.session)
+  assert.throws(() => reopened.command('restartReview'), /No interrupted review/)
+})
+
+test('Terminal launches named interactive Claude sessions and resumes them by ID', async () => {
+  const { terminalArguments } = await loadSource('src/main/workflow-terminal.ts')
+  const session = randomUUID()
+  const turn = {
+    agent: 'claude-code',
+    session,
+    name: 'Buddy example step 1',
+    prompt: 'Review the diff',
+  }
+  assert.deepEqual(terminalArguments(turn, true), [
+    '--session-id',
+    session,
+    '--name',
+    turn.name,
+    '--',
+    turn.prompt,
+  ])
+  assert.deepEqual(terminalArguments(turn, false), ['--resume', session, '--', turn.prompt])
+})
+
+test('interactive Codex, OpenCode, and Claude hand off in order and resume the original Codex session', async (t) => {
+  const { runner, plan, deps, root, ids } = fixture(t)
+  const { terminalArguments } = await loadSource('src/main/workflow-terminal.ts')
+  plan.steps = ['new:codex', 'new:opencode', 'new:claude-code', 'step:0'].map((target, index) => ({
+    target,
+    interactive: true,
+    prompt: 'Work on step ' + index,
+    save: false,
+  }))
+  const launches = new Map(),
+    watches = new Map(),
+    calls = []
+  deps.onLaunch = (attempt, connect) => {
+    launches.set(attempt, connect)
+    return () => launches.delete(attempt)
+  }
+  deps.watch = (key, receive) => {
+    watches.set(key, receive)
+    return () => watches.delete(key)
+  }
+  deps.open = async (turn, fresh) => {
+    const args = terminalArguments(turn, fresh)
+    const i = calls.length
+    calls.push(turn)
+    if (i === 0) {
+      assert.deepEqual(args, ['--', turn.prompt])
+      assert.ok(turn.attempt)
+      const connect = launches.get(turn.attempt)
+      connect('claude-code', root, ids[1])
+      connect('codex', tmpdir(), ids[1])
+      connect('codex', root, 'invalid')
+      assert.equal(watches.size, 0)
+      connect('codex', root, ids[0])
+      assert.equal(launches.size, 0)
+    } else {
+      assert.ok(turn.prompt.includes('Finished ' + (i - 1)))
+    }
+    if (i === 1) {
+      assert.match(turn.session, /^ses_[a-f0-9]{26}$/)
+      assert.deepEqual(args, ['--session', turn.session, '--prompt', turn.prompt])
+      assert.deepEqual(terminalArguments(turn, false), args)
+    }
+    if (i === 2) assert.equal(args[0], '--session-id')
+    if (i === 3) assert.deepEqual(args, ['resume', ids[0], '--', turn.prompt])
+    watches.get(turn.agent + ':' + (turn.session ?? ids[0]))(root, null, 'Finished ' + i)
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'complete', state.error)
+  assert.deepEqual(
+    state.results.map((r) => r.agent),
+    ['codex', 'opencode', 'claude-code', 'codex'],
+  )
+  assert.equal(state.sessions[0], ids[0])
+  assert.equal(state.sessions[3], ids[0])
+  assert.equal(watches.size, 0)
+})
+
+test('the observation bridge pairs an interactive launch only with its own main session', async (t) => {
+  const { root, ids } = fixture(t)
+  const { ObservationBridge } = await loadSource('src/main/tracking/bridge.ts')
+  const bridge = new ObservationBridge(root, (e) => e)
+  t.after(() => bridge.dispose())
+  const attempt = randomUUID(),
+    seen = []
+  const dispose = bridge.onLaunch(attempt, (event) => seen.push(event.sessionId))
+  const event = { harness: 'codex', cwd: root, sessionId: ids[0], event: 'SessionStart' }
+  bridge.ingest(event, { attempt: randomUUID() })
+  bridge.ingest(event, { attempt, background: true })
+  bridge.ingest({ ...event, parentId: ids[1] }, { attempt })
+  bridge.ingest({ ...event, event: 'Stop' }, { attempt })
+  assert.deepEqual(seen, [])
+  bridge.ingest(event, { attempt })
+  dispose()
+  bridge.ingest(event, { attempt })
+  assert.deepEqual(seen, [ids[0]])
+})
+
+for (const op of ['watch', 'accept']) {
+  test(
+    'unreported Terminal session can rejoin via ' + op + ' without replay after restart',
+    async (t) => {
+      const { plan, root, deps, calls, ids, source } = fixture(t)
+      plan.steps[0] = { ...plan.steps[0], target: 'new:codex', interactive: true }
+      let opens = 0
+      deps.open = async () => {
+        opens++
+      }
+      deps.onLaunch = () => () => {}
+      deps.watch = (key, receive) => {
+        assert.equal(key, 'codex:' + ids[1])
+        queueMicrotask(() => receive(root, null, 'Already implemented'))
+        return () => {}
+      }
+      const file = join(root, 'runs.sqlite')
+      const runs = new WorkflowRuns(file, deps)
+      const state = runs.command('start', plan)
+      for (let i = 0; i < 50 && !opens; i++) await delay(10)
+      runs.command('stop')
+      assert.equal(await finish(state), 'stopped')
+      deps.turn = async (turn) => {
+        calls.push(turn)
+        return { session: turn.session ?? ids[0], reply: 'Reviewed' }
+      }
+      const reopened = new WorkflowRuns(file, deps)
+      const recover = (sessionId) =>
+        reopened.command(op, undefined, { id: state.id, sessionId, reply: 'Already implemented' })
+      assert.throws(() => recover('invalid'), /session ID/)
+      source.cwd = tmpdir()
+      const rejected = recover(ids[0])
+      assert.equal(await finish(rejected), 'failed')
+      assert.equal(rejected.session, undefined)
+      assert.match(rejected.error, /main session/)
+      const recovered = recover(ids[1])
+      assert.equal(await finish(recovered), 'complete', recovered.error)
+      assert.equal(opens, 1)
+      assert.deepEqual(
+        calls.map((t) => t.agent),
+        ['claude-code', 'codex'],
+      )
+      assert.match(calls[0].prompt, /Already implemented/)
+      assert.equal(calls[1].session, ids[1])
+      assert.equal(recovered.sessions[0], ids[1])
+    },
+  )
+}
+
+test('interrupted follow-up review preserves the fix and resets only reviewer aliases', async (t) => {
+  const { runner, plan, root, deps, ids, calls } = fixture(t)
+  plan.steps[1].retries = 2
+  plan.steps[2].target = 'step:1'
+  deps.turn = async (turn) => {
+    calls.push(turn)
+    if (calls.length === 4) throw Error('Lost reviewer')
+    return {
+      session: turn.session ?? ids[0],
+      reply: calls.length === 2 ? 'BUDDY_REVIEW: FINDINGS' : 'Fixed implementation',
+    }
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'failed')
+  assert.equal(state.attempts[1], 1)
+  let receive
+  deps.watch = (_, fn) => {
+    receive = fn
+    return () => {}
+  }
+  deps.open = async (turn, fresh) => {
+    assert.ok(fresh)
+    assert.match(turn.prompt, /Fixed implementation/)
+    assert.notEqual(turn.session, ids[0])
+    receive(root, null, 'BUDDY_REVIEW: APPROVED')
+  }
+  assert.equal(await finish(runner.restartReview()), 'complete', state.error)
+  assert.equal(state.sessions[0], ids[0])
+  assert.equal(state.sessions[2], state.sessions[1])
+  assert.equal(calls[4].session, state.sessions[1])
+  assert.equal(state.results[1].reply, 'BUDDY_REVIEW: FINDINGS')
+})
+
+test('Terminal shell receives discovered paths and only the current workflow marker', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { terminalEnvironment } = await loadSource('src/main/workflow-terminal.ts')
+  const paths = {
+    PATH: "/tools/a'b $(echo bad)",
+    HOME: '/profile',
+    CODEX_HOME: '/codex',
+    OPENCODE_CONFIG_DIR: '/custom',
+    XDG_DATA_HOME: '/data',
+    CLAUDE_CONFIG_DIR: '/claude',
+  }
+  for (const attempt of [undefined, randomUUID()]) {
+    const script = terminalEnvironment(
+      { ...paths, API_KEY: 'private', BUDDY_WORKFLOW: '1', BUDDY_WORKFLOW_ATTEMPT: 'old' },
+      attempt,
+    ).join('\n')
+    assert.doesNotMatch(script, /private/)
+    const out = execFileSync('/bin/sh', ['-c', script + '\n/usr/bin/env'], {
+      encoding: 'utf8',
+      env: { OPENCODE_CONFIG: '/stale', BUDDY_WORKFLOW: '1', BUDDY_WORKFLOW_ATTEMPT: 'stale' },
+    })
+    for (const [key, value] of Object.entries(paths))
+      assert.ok(out.split('\n').includes(key + '=' + value))
+    assert.doesNotMatch(out, /BUDDY_WORKFLOW=|stale/)
+    assert.equal(out.match(/BUDDY_WORKFLOW_ATTEMPT=(.*)/)?.[1], attempt)
+  }
 })

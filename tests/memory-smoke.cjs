@@ -55,6 +55,14 @@ module.exports = async function memorySmoke({
     dashboard,
     `(()=>{const input=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Add local memory search to the session list.');input.dispatchEvent(new Event('input',{bubbles:true}));})()`,
   )
+  await js(
+    dashboard,
+    `(() => {
+    const toggle = document.querySelector('input[aria-label="Open in Terminal for step 1"]')
+    if (!toggle?.checked) throw Error('Codex should default to Terminal')
+    toggle.click()
+  })()`,
+  )
   await click(dashboard, 'Add review loop')
   await until(
     () => js(dashboard, 'document.querySelectorAll("[data-workflow-node]").length===2'),
@@ -106,6 +114,15 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
 `,
     )
   }
+  // Exercise background mode with disposable CLIs even when hooks are installed.
+  await js(
+    dashboard,
+    `(() => {
+    const toggle = document.querySelector('input[aria-label="Open in Terminal for step 2"]')
+    if (!toggle?.checked) throw Error('Claude review should default to Terminal')
+    toggle.click()
+  })()`,
+  )
   await click(dashboard, 'Run workflow')
   await until(
     () =>
@@ -116,6 +133,7 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
     'workflow run',
   )
   const run = await js(dashboard, `window.buddy.workflow('status')`)
+  assert(!run.plan.steps[1].prompt.startsWith('/'))
   assert.equal(run.phase, 'complete', JSON.stringify(run))
   assert.deepEqual(
     run.results.map((r) => r.index),

@@ -1,3 +1,4 @@
+import { validSession } from '../shared/workflows'
 import { spawn } from 'node:child_process'
 import type { HarnessId } from '../shared/harnesses'
 
@@ -12,6 +13,8 @@ export class WorkflowError extends Error {
 
 export interface Turn {
   agent: HarnessId
+  name?: string
+  attempt?: string
   minutes?: number
   onSession?: (id: string) => void
   onActivity?: (activity: string) => void
@@ -20,26 +23,22 @@ export interface Turn {
   prompt: string
   signal: AbortSignal
 }
-export function argumentsFor(agent: HarnessId, id?: string) {
+export function argumentsFor(agent: HarnessId, id?: string, name?: string) {
   switch (agent) {
     case 'codex':
       return ['exec', ...(id ? ['resume'] : []), '--json', ...(id ? [id] : []), '-']
     case 'claude-code':
-      return ['-p', '--output-format', 'stream-json', '--verbose', ...(id ? ['--resume', id] : [])]
+      return [
+        '-p',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        ...(id ? ['--resume', id] : name ? ['--name', name] : []),
+      ]
     case 'opencode':
       return ['run', '--format', 'json', ...(id ? ['--session', id] : [])]
   }
 }
-export function validSession(agent: HarnessId, id: unknown): id is string {
-  return (
-    typeof id === 'string' &&
-    (agent === 'opencode'
-      ? /^ses_[a-zA-Z0-9_-]{1,100}$/
-      : /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
-    ).test(id)
-  )
-}
-
 // Only consume completed assistant messages. Tool output and diagnostics never
 // become instructions or handoffs to another CLI.
 export function parseTurn(agent: HarnessId, output: string, expected?: string) {
@@ -95,14 +94,16 @@ export function parseTurn(agent: HarnessId, output: string, expected?: string) {
   return { session, reply: reply.trim() }
 }
 
+export type WorkflowCli = { path: string; env: NodeJS.ProcessEnv }
+
 export function launchTurn(
-  { agent, session, cwd, prompt, signal, minutes = 30, onSession, onActivity }: Turn,
-  cli: { path: string; env: NodeJS.ProcessEnv },
+  { agent, session, name, cwd, prompt, signal, minutes = 30, onSession, onActivity }: Turn,
+  cli: WorkflowCli,
 ) {
   signal.throwIfAborted()
   return new Promise<{ session: string; reply: string }>((resolve, reject) => {
     const env = { ...cli.env, BUDDY_WORKFLOW: '1' }
-    const child = spawn(cli.path, argumentsFor(agent, session), {
+    const child = spawn(cli.path, argumentsFor(agent, session, name), {
       cwd,
       env,
       detached: true,

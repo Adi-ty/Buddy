@@ -1,16 +1,31 @@
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { Turn } from './workflow-cli'
-import { validSession } from './workflow-cli'
+import type { Turn, WorkflowCli } from './workflow-cli'
+import { validSession } from '../shared/workflows'
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
-// Terminal receives only the path of a private, self-removing script.
-// Never interpolate a prompt or a project path as shell syntax.
-export async function terminal(turn: Turn, path: string, fresh = false) {
-  const { agent, cwd, session, prompt, signal } = turn
+// Codex allocates its own UUID. Bind it through the launch's hook instead.
+export function terminalIdentity(agent: Turn['agent']) {
+  switch (agent) {
+    case 'claude-code':
+      return { session: randomUUID() }
+    case 'opencode':
+      return { session: 'ses_' + randomBytes(13).toString('hex') }
+    case 'codex':
+      return { attempt: randomUUID() }
+  }
+}
+
+export function terminalArguments(turn: Turn, fresh: boolean) {
+  const { agent, session, prompt } = turn
+  if (fresh && agent === 'codex') {
+    if (!turn.attempt || session) throw new Error('Missing Codex launch identity.')
+    return ['--', prompt]
+  }
   if (!validSession(agent, session)) throw new Error('Missing session ID.')
   const args =
     agent === 'claude-code'
@@ -18,10 +33,39 @@ export async function terminal(turn: Turn, path: string, fresh = false) {
       : agent === 'codex'
         ? ['resume', session]
         : ['--session', session]
-  if (prompt) {
-    if (agent !== 'claude-code') throw new Error('Interactive launch requires Claude Code.')
-    args.push('--', prompt)
-  }
+  if (fresh && agent === 'claude-code' && turn.name) args.push('--name', turn.name)
+  if (prompt) args.push(agent === 'opencode' ? '--prompt' : '--', prompt)
+  return args
+}
+
+// Discovery includes credentials and shell internals. Only transfer executable
+// and profile locations, clearing overrides inherited from another Terminal.
+const locations = [
+  'PATH',
+  'HOME',
+  'CODEX_HOME',
+  'CLAUDE_CONFIG_DIR',
+  'OPENCODE_CONFIG_DIR',
+  'OPENCODE_CONFIG',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_CACHE_HOME',
+]
+export function terminalEnvironment(env: NodeJS.ProcessEnv, attempt?: string) {
+  return [
+    ...locations.map((key) =>
+      env[key] === undefined ? 'unset ' + key : 'export ' + key + '=' + quote(env[key]),
+    ),
+    'unset BUDDY_WORKFLOW BUDDY_WORKFLOW_ATTEMPT',
+    ...(attempt ? ['export BUDDY_WORKFLOW_ATTEMPT=' + quote(attempt)] : []),
+  ]
+}
+
+// Terminal receives only the path of a private, self-removing script.
+export async function terminal(turn: Turn, cli: WorkflowCli, fresh = false) {
+  const { cwd, signal } = turn
+  const args = terminalArguments(turn, fresh)
   signal.throwIfAborted()
   const dir = mkdtempSync(join(tmpdir(), 'buddy-terminal-'))
   const script = join(dir, 'Session.command')
@@ -35,7 +79,8 @@ export async function terminal(turn: Turn, path: string, fresh = false) {
         '/bin/rm -f "$0"',
         '/bin/rmdir ' + quote(dir),
         'cd ' + quote(cwd),
-        'exec ' + [path, ...args].map(quote).join(' '),
+        ...terminalEnvironment(cli.env, turn.attempt),
+        'exec ' + [cli.path, ...args].map(quote).join(' '),
         '',
       ].join('\n'),
       { mode: 0o700 },

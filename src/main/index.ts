@@ -364,7 +364,10 @@ function scheduleSessions(): void {
 
 function observeSession(event: Observation) {
   const before = store?.get(`${event.harness}:${event.sessionId}`) ?? null
-  if (store?.apply(event)) {
+  const applied = store?.apply(event)
+  if (applied === 'reply-only')
+    return before ? { ...before, completedNow: false, replyOnly: true } : (false as const)
+  if (applied && store) {
     requests?.observeTool(event)
     const record = store.get(`${event.harness}:${event.sessionId}`)
     if (!record) return false as const
@@ -761,12 +764,18 @@ if (!app.requestSingleInstanceLock()) {
         return (workflows ??= new WorkflowRuns(join(app.getPath('userData'), 'workflows.sqlite'), {
           memory,
           get: workflowSession,
+          onLaunch: (attempt, receive) => {
+            if (!bridge) throw new WorkflowError('manual', 'Tracking unavailable.')
+            return bridge.onLaunch(attempt, (event) =>
+              receive(event.harness, event.cwd, event.sessionId),
+            )
+          },
           watch: (id, receive) => {
             if (!bridge)
               throw new WorkflowError('manual', 'Tracking unavailable. Provide a manual handoff.')
             return bridge.watch(id, (event, text) => receive(event.cwd, event.turnId, text))
           },
-          open: async (turn, fresh) => terminal(turn, (await workflowCli(turn)).path, fresh),
+          open: async (turn, fresh) => terminal(turn, await workflowCli(turn), fresh),
           turn: async (turn) => {
             const cli = await workflowCli(turn)
             if (!bridge) return launchTurn(turn, cli)
@@ -785,7 +794,8 @@ if (!app.requestSingleInstanceLock()) {
         trustedRequest(event, true)
         if (operation === 'copy') {
           const state = await registry().command('status', undefined, options)
-          const id = state?.sessions[options?.index ?? state.index]
+          const index = options?.index ?? state?.index
+          const id = state && (index === state.index ? state.session : state.sessions[index])
           if (id) clipboard.writeText(id)
           return state
         }

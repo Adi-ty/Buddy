@@ -374,7 +374,10 @@ export class CodexAppServer {
       this.observe(thread, 'UserPromptSubmit', 'working')
     } else if (method === 'turn/completed' && isObject(params.turn)) {
       if (!['completed', 'failed', 'interrupted'].includes(String(params.turn.status))) return
-      if (thread.turnId && thread.turnId !== params.turn.id) return
+      const turnId = textField(params.turn.id, 128)
+      if (thread.turnId && thread.turnId !== turnId) return
+      // Buddy can attach after turn/started. Keep the ID for a delayed Stop hook.
+      thread.turnId = turnId
       this.retireThread(id)
       thread.status =
         params.turn.status === 'failed'
