@@ -87,8 +87,23 @@ export class WorkflowRuns {
       this.runners.delete(runner.state!.id)
       return null
     }
-    if (op === 'open' && Number.isInteger(options.index))
-      return runner.openResult(options.index!, (key) => this.locks.has(key))
+    if (op === 'open' || op === 'copy') {
+      const state = runner.state!
+      const { resultIndex, index = state.index } = options
+      const result = resultIndex === undefined ? undefined : state.results[resultIndex]
+      if (op === 'open' || resultIndex !== undefined) {
+        if (!Number.isInteger(resultIndex) || !result) throw Error('Unknown workflow result.')
+        if (op === 'open') return runner.openResult(result, (key) => this.locks.has(key))
+      }
+      const session =
+        result?.session ??
+        state.nodes?.[index]?.session ??
+        state.sessions[index] ??
+        (index === state.index ? state.session : undefined)
+      if (!session || !this.deps.copy) throw Error('No session to copy.')
+      this.deps.copy(session)
+      return state
+    }
     if (op === 'restartReview') return runner.resume(op, undefined, undefined, options.index)
     if (
       op === 'takeover' &&

@@ -436,7 +436,7 @@ test('taking over waits for the background CLI to close and then uses the manual
     ['Ready from Terminal', 'Reviewed'],
   )
   opened = false
-  await manager.command('open', undefined, { index: 0 })
+  await manager.command('open', undefined, { resultIndex: 0 })
   assert.ok(opened)
 })
 
@@ -945,7 +945,7 @@ for (const op of ['watch', 'accept']) {
 }
 
 test('interrupted follow-up review preserves the fix and resets only reviewer aliases', async (t) => {
-  const { runner, plan, root, deps, ids, calls } = fixture(t)
+  const { plan, root, deps, ids, calls } = fixture(t)
   plan.steps[1].retries = 2
   plan.steps[2].target = 'step:1'
   deps.turn = async (turn) => {
@@ -956,7 +956,8 @@ test('interrupted follow-up review preserves the fix and resets only reviewer al
       reply: calls.length === 2 ? 'BUDDY_REVIEW: FINDINGS' : 'Fixed implementation',
     }
   }
-  const state = runner.start(plan)
+  const file = join(root, 'review.sqlite')
+  const state = new WorkflowRuns(file, deps).command('start', plan)
   assert.equal(await finish(state), 'failed')
   assert.equal(state.attempts[1], 1)
   let receive
@@ -970,11 +971,25 @@ test('interrupted follow-up review preserves the fix and resets only reviewer al
     assert.notEqual(turn.session, ids[0])
     receive(root, null, 'BUDDY_REVIEW: APPROVED')
   }
-  assert.equal(await finish(runner.restartReview()), 'complete', state.error)
-  assert.equal(state.sessions[0], ids[0])
-  assert.equal(state.sessions[2], state.sessions[1])
-  assert.equal(calls[4].session, state.sessions[1])
-  assert.equal(state.results[1].reply, 'BUDDY_REVIEW: FINDINGS')
+  const recovered = new WorkflowRuns(file, deps).command('restartReview')
+  assert.equal(await finish(recovered), 'complete', recovered.error)
+  assert.equal(recovered.sessions[0], ids[0])
+  assert.equal(recovered.sessions[2], recovered.sessions[1])
+  assert.equal(calls[4].session, recovered.sessions[1])
+  assert.equal(recovered.results[1].reply, 'BUDDY_REVIEW: FINDINGS')
+  const opened = []
+  deps.open = async (turn) => opened.push(turn.session)
+  const copied = []
+  deps.copy = (id) => copied.push(id)
+  const history = new WorkflowRuns(file, deps)
+  for (const resultIndex of [1, 3]) await history.command('open', undefined, { resultIndex })
+  assert.deepEqual(opened, [ids[0], recovered.sessions[1]])
+  for (const resultIndex of [1, 3]) history.command('copy', undefined, { resultIndex })
+  assert.deepEqual(copied, opened)
+  history.command('copy', undefined, { index: 1 })
+  assert.equal(copied.at(-1), recovered.sessions[1])
+  assert.throws(() => history.command('open', undefined, { resultIndex: 99 }))
+  assert.throws(() => history.command('copy', undefined, { resultIndex: -1 }))
 })
 
 test('Terminal shell receives discovered paths and only the current workflow marker', async () => {
@@ -1179,7 +1194,10 @@ test('built-in workflows are independent editable plans and can all reach verifi
       deps.open = async (turn) => {
         opened = turn.cwd
       }
-      await runner.openResult(1, () => false)
+      await runner.openResult(
+        state.results.find((r) => r.index === 1),
+        () => false,
+      )
       assert.equal(opened, state.worktrees[1])
     }
     assert.equal(custom.steps[0].prompt, 'Requested change')

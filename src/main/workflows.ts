@@ -364,7 +364,7 @@ export class Workflows {
   clear() {
     if (!activeWorkflow(this.state)) this.state = null
   }
-  openResult(index: number, locked: (key: string) => boolean) {
-    return openWorkflowResult(this.deps, this.state!, index, locked)
+  openResult(result: WorkflowState['results'][number], locked: (key: string) => boolean) {
+    return openWorkflowResult(this.deps, this.state!, result, locked)
   }
 }

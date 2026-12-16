@@ -240,7 +240,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       clearInterval(timer)
     }
   }, [running, busy, run?.id])
-  async function action(op: WorkflowOperation, index?: number) {
+  async function action(op: WorkflowOperation, resultIndex?: number) {
     setBusy(true)
     setError('')
     try {
@@ -251,7 +251,8 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           id: run?.id,
           sessionId: op === 'accept' || op === 'watch' ? sessionId : undefined,
           reply: op === 'accept' ? handoff : undefined,
-          index: index ?? run?.index,
+          index: resultIndex === undefined ? run?.index : undefined,
+          resultIndex,
         },
       )
       setRun(state)
@@ -561,7 +562,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 size="sm"
                 variant="outline"
                 disabled={busy}
-                onClick={() => void action('copy', run.index)}
+                onClick={() => void action('copy')}
               >
                 Copy ID · {run.session.slice(0, 8)}
               </Button>
@@ -708,7 +709,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 {r.session.slice(-8)} {r.accepted === false && '· Review pending '}
                 {r.saved ? '· Note saved' : plan.steps[r.index]?.save ? '· No note saved' : ''}
               </summary>
-              <Button size="sm" variant="outline" onClick={() => void action('copy', r.index)}>
+              <Button size="sm" variant="outline" onClick={() => void action('copy', n)}>
                 Copy session ID
               </Button>
               {!running && (
@@ -716,7 +717,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   size="sm"
                   disabled={busy}
                   variant="ghost"
-                  onClick={() => void action('open', r.index)}
+                  onClick={() => void action('open', n)}
                 >
                   Open in Terminal
                 </Button>

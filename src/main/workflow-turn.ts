@@ -33,6 +33,7 @@ type RunAction = { mode: 'start' | ResumeMode; manual?: string; sessionId?: stri
 type Session = { agent: HarnessId; session?: string; cwd: string }
 export interface Dependencies {
   worktreeRoot?: string
+  copy?: (session: string) => void
   save?: (state: WorkflowState) => void
   claim?: (id: string) => void
   open?: (turn: Turn, fresh: boolean) => Promise<void>
@@ -705,11 +706,11 @@ export class WorkflowTurn {
 export async function openWorkflowResult(
   deps: Dependencies,
   state: WorkflowState,
-  index: number,
+  result: WorkflowState['results'][number],
   locked: (key: string) => boolean,
 ) {
-  const result = state?.results.find((r) => r.index === index)
-  if (!state || !result || !deps.open) throw new Error('No session to open.')
+  const index = result.index
+  if (!deps.open) throw new Error('No session to open.')
   const projects = await deps.memory.call('projects')
   const project = projects.find((p) => p.id === state.plan.projectId)
   if (!project || realpathSync(project.root) !== project.root)

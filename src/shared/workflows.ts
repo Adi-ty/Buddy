@@ -153,6 +153,7 @@ export type WorkflowOperation =
   | 'open'
   | 'copy'
 export interface RunOptions {
+  resultIndex?: number
   id?: string
   sessionId?: string
   reply?: string

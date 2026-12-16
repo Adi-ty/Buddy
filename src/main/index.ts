@@ -765,6 +765,7 @@ if (!app.requestSingleInstanceLock()) {
           memory,
           worktreeRoot: join(app.getPath('userData'), 'worktrees'),
           get: workflowSession,
+          copy: (id) => clipboard.writeText(id),
           onLaunch: (attempt, receive) => {
             if (!bridge) throw new WorkflowError('manual', 'Tracking unavailable.')
             return bridge.onLaunch(attempt, (event) =>
@@ -793,17 +794,6 @@ if (!app.requestSingleInstanceLock()) {
       })
       ipcMain.handle(IPC.workflow, async (event, operation, plan, options) => {
         trustedRequest(event, true)
-        if (operation === 'copy') {
-          const state = await registry().command('status', undefined, options)
-          const index = options?.index ?? state?.index
-          const id =
-            state &&
-            (state.nodes?.[index]?.session ??
-              state.sessions[index] ??
-              (index === state.index ? state.session : undefined))
-          if (id) clipboard.writeText(id)
-          return state
-        }
         return registry().command(operation, plan, options)
       })
       ipcMain.handle(IPC.memory, async (event, ...args: unknown[]) => {
