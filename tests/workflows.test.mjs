@@ -1318,3 +1318,46 @@ test('stopping parallel Terminal nodes preserves both sessions for individual re
   )
   assert.equal(calls.length, 2)
 })
+
+test('CLI discovery cannot redirect a workflow to a moved or child session', async (t) => {
+  const { resolveWorkflowCli } = await loadSource('src/main/workflow-turn.ts')
+  const { root, source, deps } = fixture(t)
+  const turn = {
+    cwd: root,
+    agent: source.harness,
+    session: source.providerSessionId,
+    prompt: 'Private handoff',
+    signal: new AbortController().signal,
+  }
+  for (const change of [{ cwd: tmpdir() }, { parentId: randomUUID() }, { cwd: null }]) {
+    Object.assign(source, { cwd: root, parentId: null })
+    await assert.rejects(
+      resolveWorkflowCli(
+        turn,
+        async () => {
+          Object.assign(source, change)
+          return { path: 'codex', env: {} }
+        },
+        deps.get,
+      ),
+      /scope changed/,
+    )
+  }
+})
+
+test('opening a saved result rejects a tracked session that lost its directory', async (t) => {
+  const { runner, plan, deps, source } = fixture(t)
+  plan.steps.length = 1
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'complete')
+  source.cwd = null
+  let opened = false
+  deps.open = async () => {
+    opened = true
+  }
+  await assert.rejects(
+    runner.openResult(state.results[0], () => false),
+    /scope changed/,
+  )
+  assert.equal(opened, false)
+})

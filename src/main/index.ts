@@ -36,6 +36,7 @@ import { TelegramService } from './telegram/service'
 import { TelegramStorage } from './telegram/storage'
 import { withPendingControls } from './tracking/pending'
 import { WorkflowRuns } from './workflow-runs'
+import { resolveWorkflowCli } from './workflow-turn'
 import { terminal } from './workflow-terminal'
 import { launchTurn, WorkflowError, type Turn } from './workflow-cli'
 import { MemoryService } from './memory/service'
@@ -743,21 +744,8 @@ if (!app.requestSingleInstanceLock()) {
         const record = store?.get(id)
         return record ? withPendingControls(record, pendingControls()) : null
       }
-      async function workflowCli(turn: Turn) {
-        const cli = await integrations!.workflowCli(turn.agent)
-        turn.signal.throwIfAborted()
-        // Discovery can outlive an idle period or a new approval request.
-        if (turn.session) {
-          const session = workflowSession(turn.agent + ':' + turn.session)
-          if (
-            session?.turnActive ||
-            session?.status === 'working' ||
-            session?.status === 'needs-attention'
-          )
-            throw new WorkflowError('manual', 'Session became active. Check it before continuing.')
-        }
-        return cli
-      }
+      const workflowCli = (turn: Turn) =>
+        resolveWorkflowCli(turn, (agent) => integrations!.workflowCli(agent), workflowSession)
       function registry() {
         if (!memory || !integrations)
           throw new Error('Project storage and integrations must be ready.')

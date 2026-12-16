@@ -19,7 +19,7 @@ import type { MemoryService } from './memory/service'
 import { within } from './memory/store'
 import { workflowWorktree } from './workflow-worktree'
 import { terminalIdentity } from './workflow-terminal'
-import { WorkflowError, type Turn } from './workflow-cli'
+import { WorkflowError, type Turn, type WorkflowCli } from './workflow-cli'
 
 export { WorkflowError }
 function active(record?: SessionRecord | null) {
@@ -28,6 +28,14 @@ function active(record?: SessionRecord | null) {
     (record.turnActive || record.status === 'working' || record.status === 'needs-attention')
   )
 }
+// Hooks may never have registered a session. A known record must match the launch.
+function checkSession(record: SessionRecord | null, cwd: string, watching = false) {
+  if (record && (!record.cwd || realpathSync(record.cwd) !== cwd || record.parentId))
+    throw new Error('Session scope changed. Choose a main session in this project.')
+  if (!watching && active(record))
+    throw new WorkflowError('manual', 'Session became active. Check it before continuing.')
+}
+
 export type ResumeMode = 'retry' | 'accept' | 'watch' | 'takeover'
 type RunAction = { mode: 'start' | ResumeMode; manual?: string; sessionId?: string }
 type Session = { agent: HarnessId; session?: string; cwd: string }
@@ -475,9 +483,7 @@ export class WorkflowTurn {
       const key = target.agent + ':' + sessionId
       const record = this.deps.get(key)
       // Missing hooks may leave no record at all. Reject any known scope conflict.
-      if (record && (record.parentId || !record.cwd || realpathSync(record.cwd) !== target.cwd))
-        throw new Error('Choose a main session in this project.')
-      if (mode === 'accept' && active(record)) throw new Error('Session is still active.')
+      checkSession(record, target.cwd, mode === 'watch')
       if (targets.some((t) => t.agent === target.agent && t.session === sessionId))
         throw new Error('This session is already linked to another step.')
       register(sessionId)
@@ -534,16 +540,8 @@ export class WorkflowTurn {
     })
     signal.throwIfAborted()
     // The project lookup and note search can outlive an idle period.
-    if (!observe && target.session) {
-      const latest = this.deps.get(target.agent + ':' + target.session)
-      if (latest && (!latest.cwd || realpathSync(latest.cwd) !== target.cwd || latest.parentId))
-        throw new Error('Session scope changed. Check the session before continuing.')
-      if (
-        latest &&
-        (latest.turnActive || latest.status === 'working' || latest.status === 'needs-attention')
-      )
-        throw new Error('Session became active. Wait for its turn or watch the next reply.')
-    }
+    if (target.session)
+      checkSession(this.deps.get(target.agent + ':' + target.session), target.cwd, observe)
     const fresh = !target.session
     const identity = interactive && fresh ? terminalIdentity(target.agent) : undefined
     if (identity?.session) {
@@ -716,22 +714,15 @@ export async function openWorkflowResult(
   if (!project || realpathSync(project.root) !== project.root)
     throw new Error('Project unavailable.')
   const key = result.agent + ':' + result.session
-  const record = deps.get(key)
   const owner = sessionOwner(state.plan.steps, index)!
   const path = state.worktrees?.[owner]
   const root = path
     ? await workflowWorktree(deps.worktreeRoot, project.root, state.id, owner, path)
     : project.root
+  const record = deps.get(key)
   const cwd = record?.cwd ? realpathSync(record.cwd) : root
-  if (
-    !within(root, cwd) ||
-    record?.parentId ||
-    record?.turnActive ||
-    record?.status === 'working' ||
-    record?.status === 'needs-attention' ||
-    locked(key)
-  )
-    throw new Error('Session busy or outside the project.')
+  checkSession(record, cwd)
+  if (!within(root, cwd) || locked(key)) throw new Error('Session busy or outside the project.')
   await deps.open(
     {
       cwd,
@@ -743,4 +734,17 @@ export async function openWorkflowResult(
     false,
   )
   return state
+}
+
+export async function resolveWorkflowCli(
+  turn: Turn,
+  discover: (agent: HarnessId) => Promise<WorkflowCli>,
+  get: Dependencies['get'],
+) {
+  const cli = await discover(turn.agent)
+  turn.signal.throwIfAborted()
+  // Discovery can outlive an idle period or a change in session ownership.
+  if (realpathSync(turn.cwd) !== turn.cwd) throw Error('Project scope changed. Start a new run.')
+  if (turn.session) checkSession(get(turn.agent + ':' + turn.session), turn.cwd)
+  return cli
 }
