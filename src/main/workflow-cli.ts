@@ -13,6 +13,7 @@ export class WorkflowError extends Error {
 
 export interface Turn {
   agent: HarnessId
+  model?: string
   name?: string
   attempt?: string
   minutes?: number
@@ -23,20 +24,22 @@ export interface Turn {
   prompt: string
   signal: AbortSignal
 }
-export function argumentsFor(agent: HarnessId, id?: string, name?: string) {
+export function argumentsFor(agent: HarnessId, id?: string, name?: string, model?: string) {
+  const override = model ? ['--model', model] : []
   switch (agent) {
     case 'codex':
-      return ['exec', ...(id ? ['resume'] : []), '--json', ...(id ? [id] : []), '-']
+      return ['exec', ...(id ? ['resume'] : []), '--json', ...override, ...(id ? [id] : []), '-']
     case 'claude-code':
       return [
         '-p',
         '--output-format',
         'stream-json',
         '--verbose',
+        ...override,
         ...(id ? ['--resume', id] : name ? ['--name', name] : []),
       ]
     case 'opencode':
-      return ['run', '--format', 'json', ...(id ? ['--session', id] : [])]
+      return ['run', '--format', 'json', ...override, ...(id ? ['--session', id] : [])]
   }
 }
 // Only consume completed assistant messages. Tool output and diagnostics never
@@ -97,13 +100,13 @@ export function parseTurn(agent: HarnessId, output: string, expected?: string) {
 export type WorkflowCli = { path: string; env: NodeJS.ProcessEnv }
 
 export function launchTurn(
-  { agent, session, name, cwd, prompt, signal, minutes = 30, onSession, onActivity }: Turn,
+  { agent, session, name, model, cwd, prompt, signal, minutes = 30, onSession, onActivity }: Turn,
   cli: WorkflowCli,
 ) {
   signal.throwIfAborted()
   return new Promise<{ session: string; reply: string }>((resolve, reject) => {
     const env = { ...cli.env, BUDDY_WORKFLOW: '1' }
-    const child = spawn(cli.path, argumentsFor(agent, session, name), {
+    const child = spawn(cli.path, argumentsFor(agent, session, name, model), {
       cwd,
       env,
       detached: true,

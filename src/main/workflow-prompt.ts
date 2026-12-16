@@ -1,15 +1,17 @@
 import { memoryInstruction } from '../../integrations/memory-capture.mjs'
-import type { WorkflowStep } from '../shared/workflows'
+import { workflowRoles, type WorkflowStep } from '../shared/workflows'
 
 export function workflowPrompt({
   step,
   fixing,
+  isolated,
   projectId,
   handoff,
   notes,
 }: {
   step: WorkflowStep
   fixing: boolean
+  isolated?: boolean
   projectId?: string
   handoff: string
   notes: string[]
@@ -17,15 +19,22 @@ export function workflowPrompt({
   // A leading /code-review can route the entire turn into a forked skill.
   // Keep the parent conversation responsible for the workflow verdict.
   const reviewSkill =
-    step.retries && !fixing && /^\s*\/(?:code-review|review)(?:\s|$)/.test(step.prompt)
+    step.retries &&
+    !step.repeat &&
+    !fixing &&
+    /^\s*\/(?:code-review|review)(?:\s|$)/.test(step.prompt)
   return [
     reviewSkill
       ? 'Own this review in the current session. Use the requested review skill if available. If unavailable, inspect the changes directly. Return the final verdict yourself. If review cannot be completed, report BUDDY_BLOCKED.'
       : '',
+    isolated
+      ? 'Work only in this detached Git worktree. Leave changes here for comparison and report changed files and test results. Do not switch branches or push.'
+      : '',
+    step.role && !fixing ? workflowRoles[step.role] : '',
     fixing
       ? 'Verify the review findings from the previous result. Fix confirmed issues, run relevant tests and summarize your changes.'
       : step.prompt || 'Summarize progress and verification for the next agent.',
-    step.retries && !fixing
+    step.retries && !step.repeat && !fixing
       ? 'Begin your response with exactly BUDDY_REVIEW: APPROVED if no actionable issues remain or BUDDY_REVIEW: FINDINGS if changes are needed. Put the explanation on the following lines.'
       : '',
     'If blocked or awaiting input, begin with BUDDY_BLOCKED and explain why. Otherwise summarize changes, files, checks and remaining work.',

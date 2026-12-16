@@ -503,6 +503,8 @@
   min-height: min(620px, 70vh);
 }
 .workflow-inspector {
+  max-height: max(620px, 74vh);
+  overflow-y: auto;
   border-left: 1px solid var(--border);
 }
 .workflow-canvas {
@@ -511,37 +513,6 @@
     transparent 1px
   );
   background-size: 18px 18px;
-}
-.workflow-return {
-  position: absolute;
-  top: 100%;
-  right: 98px;
-  width: 244px;
-  height: 46px;
-  border: 1.5px dashed var(--working);
-  border-top: none;
-  border-radius: 0 0 16px 16px;
-  color: var(--working);
-}
-.workflow-return > svg {
-  position: absolute;
-  left: -8px;
-  top: -2px;
-}
-.workflow-return span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  position: absolute;
-  bottom: -14px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  background: var(--card);
-  padding: 5px 10px;
-  font-size: 11px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
 }
 @media (max-width: 1100px) {
   .workflow-editor {

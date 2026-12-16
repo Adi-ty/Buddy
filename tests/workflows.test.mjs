@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -1002,4 +1003,300 @@ test('Terminal shell receives discovered paths and only the current workflow mar
     assert.doesNotMatch(out, /BUDDY_WORKFLOW=|stale/)
     assert.equal(out.match(/BUDDY_WORKFLOW_ATTEMPT=(.*)/)?.[1], attempt)
   }
+})
+
+const { graphFor, removeStep } = await loadSource('src/shared/workflow-graph.ts')
+const { templates, applyTemplate } = await loadSource('src/shared/workflow-templates.ts')
+const task = (prompt, after, changes = {}) => ({
+  prompt,
+  after,
+  target: 'new:codex',
+  save: false,
+  ...changes,
+})
+
+test('independent roots start together, fan out and join only the connected replies in input order', async (t) => {
+  const { plan, runner, deps, calls } = fixture(t)
+  plan.steps = [
+    task('Join', [3, 2]),
+    task('Root', []),
+    task('Left', [1]),
+    task('Right', [1]),
+    task('Other', []),
+  ]
+  const pending = new Map()
+  deps.turn = async (turn) => {
+    const key = turn.prompt.split('\n')[0]
+    calls.push(key)
+    pending.set(key, { turn, ...Promise.withResolvers() })
+    return pending.get(key).promise
+  }
+  const finishTask = async (key) => {
+    pending.get(key).resolve({ session: randomUUID(), reply: key + ' evidence' })
+    await delay(5)
+  }
+  const state = runner.start(plan)
+  await delay(10)
+  assert.deepEqual(calls, ['Root', 'Other'])
+  await finishTask('Root')
+  assert.deepEqual(calls, ['Root', 'Other', 'Right', 'Left'])
+  assert.match(pending.get('Left').turn.prompt, /Root evidence/)
+  assert.doesNotMatch(pending.get('Other').turn.prompt, /evidence/)
+  await finishTask('Left')
+  await finishTask('Other')
+  assert.ok(!pending.has('Join'))
+  await finishTask('Right')
+  const prompt = pending.get('Join').turn.prompt
+  assert.match(prompt, /Right evidence.*Left evidence/)
+  assert.doesNotMatch(prompt, /Root evidence|Other evidence/)
+  await finishTask('Join')
+  assert.equal(await finish(state), 'complete')
+})
+
+test('parallel review retries only the selected path, retains sessions, and waits for approval before releasing outputs', async (t) => {
+  const { plan, runner, deps, calls } = fixture(t)
+  plan.steps = [
+    task('Author', []),
+    task('Tests', [0]),
+    task('Review', [0, 1], { returnTo: 0, retries: 1 }),
+    task('Publish', [0]),
+    task('Independent', []),
+  ]
+  let reviews = 0
+  deps.turn = async (turn) => {
+    calls.push(turn)
+    const reply = turn.prompt.startsWith('Review')
+      ? ++reviews === 1
+        ? 'BUDDY_REVIEW: FINDINGS\nIssue'
+        : 'BUDDY_REVIEW: APPROVED'
+      : turn.prompt.startsWith('Verify the review')
+        ? 'Fixed it'
+        : 'OK'
+    return { session: turn.session ?? randomUUID(), reply }
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'complete', state.error)
+  assert.deepEqual(
+    state.results.map((r) => r.index),
+    [0, 4, 1, 2, 0, 1, 2, 3],
+  )
+  assert.equal(calls[4].session, state.sessions[0])
+  assert.match(calls[4].prompt, /Issue/)
+  assert.match(calls.at(-1).prompt, /Fixed it/)
+  assert.equal(state.attempts[2], 1)
+})
+
+test('fixed loops carry feedback, use normal prompts, and reset their budget each round', async (t) => {
+  const { plan, runner, deps, calls } = fixture(t)
+  plan.rounds = 2
+  plan.steps = [task('Draft', []), task('Edit', [0], { repeat: true, retries: 2, returnTo: 0 })]
+  deps.turn = async (turn) => {
+    calls.push(turn)
+    return { session: turn.session ?? randomUUID(), reply: 'Pass ' + calls.length }
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'complete')
+  assert.equal(calls.length, 12)
+  assert.match(calls[2].prompt, /^Draft.*Pass 2/s)
+  assert.match(calls[6].prompt, /Pass 6/)
+  assert.ok(calls.every((c) => !c.prompt.includes('BUDDY_REVIEW')))
+})
+
+test('retry after restart preserves successful branches and keeps the join pending', async (t) => {
+  const { plan, root, deps, calls } = fixture(t)
+  plan.steps = [task('First', []), task('Second', []), task('Join', [0, 1])]
+  let failed = false
+  deps.turn = async (turn) => {
+    const key = turn.prompt.split('\n')[0]
+    calls.push(key)
+    if (key === 'First' && !failed) {
+      failed = true
+      throw Error('Interrupted')
+    }
+    return { session: randomUUID(), reply: key + ' result' }
+  }
+  const file = join(root, 'parallel.sqlite')
+  const state = new WorkflowRuns(file, deps).command('start', plan)
+  assert.equal(await finish(state), 'failed')
+  assert.equal(state.nodes[1].phase, 'complete')
+  const reopened = new WorkflowRuns(file, deps)
+  assert.throws(() => reopened.command('retry', undefined, { index: 1 }))
+  assert.throws(() => reopened.command('retry', undefined, { index: 2 }))
+  assert.equal(await finish(reopened.command('retry', undefined, { index: 0 })), 'complete')
+  assert.deepEqual(calls, ['First', 'Second', 'First', 'Join'])
+})
+
+test('graph validation rejects cycles, duplicates, invalid destinations and concurrent session reuse', (t) => {
+  const { source, runner, plan } = fixture(t)
+  const check = (steps) => assert.throws(() => runner.start({ ...plan, steps }))
+  check([task('A', [1]), task('B', [0])])
+  check([task('A', []), task('B', [0, 0])])
+  check([task('A', []), task('B', [], { retries: 1, returnTo: 0 })])
+  check([task('A', [], { target: source.id }), task('B', [], { target: source.id })])
+  check([task('A', []), task('B', [], { target: 'step:0' })])
+  check([task('A', [], { model: '--unsafe' })])
+  const steps = removeStep(
+    [task('A', []), task('B', []), task('C', [1], { target: 'step:1', retries: 2, returnTo: 1 })],
+    0,
+  )
+  assert.deepEqual(steps[1], task('C', [0], { target: 'step:0', retries: 2, returnTo: 0 }))
+  assert.equal(graphFor(steps).issue, '')
+})
+
+test('built-in workflows are independent editable plans and can all reach verification or approval', async (t) => {
+  const { runner, plan, deps, root } = fixture(t)
+  const git = (...args) => execFileSync('git', args, { cwd: root })
+  git('init', '--quiet')
+  git(
+    '-c',
+    'user.name=Buddy',
+    '-c',
+    'user.email=buddy@example.org',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'Fixture',
+  )
+  deps.worktreeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'buddy-checkouts-')))
+  t.after(() => rmSync(deps.worktreeRoot, { recursive: true, force: true }))
+  plan.steps = [task('Requested change', [])]
+  deps.turn = async (turn) => ({
+    session: turn.session ?? randomUUID(),
+    reply: turn.prompt.includes('BUDDY_REVIEW') ? 'BUDDY_REVIEW: APPROVED' : 'Evidence',
+  })
+  for (const key of Object.keys(templates)) {
+    const custom = applyTemplate(plan, key)
+    custom.steps.forEach((s) => (s.interactive = false))
+    const state = runner.start(custom)
+    assert.equal(await finish(state), 'complete', key + ' ' + state.error)
+    assert.equal(state.results.length, custom.steps.length)
+    if (key === 'Compare implementations') {
+      assert.notEqual(state.worktrees[1], state.worktrees[2])
+      assert.notEqual(state.worktrees[1], root)
+      let opened
+      deps.open = async (turn) => {
+        opened = turn.cwd
+      }
+      await runner.openResult(1, () => false)
+      assert.equal(opened, state.worktrees[1])
+    }
+    assert.equal(custom.steps[0].prompt, 'Requested change')
+    assert.equal(applyTemplate(plan, key).steps[1].interactive, true)
+  }
+})
+
+test('model overrides are passed to every CLI for fresh and resumed sessions', async () => {
+  const { argumentsFor } = await loadSource('src/main/workflow-cli.ts')
+  const { terminalArguments } = await loadSource('src/main/workflow-terminal.ts')
+  for (const agent of ['codex', 'claude-code', 'opencode']) {
+    for (const fresh of [true, false]) {
+      const session = agent === 'opencode' ? 'ses_test' : randomUUID()
+      const model = 'vendor/test'
+      const turn = {
+        agent,
+        session: fresh && agent === 'codex' ? undefined : session,
+        model,
+        prompt: 'task',
+        attempt: 'test',
+      }
+      for (const args of [
+        argumentsFor(agent, fresh ? undefined : session, undefined, model),
+        terminalArguments(turn, fresh),
+      ]) {
+        assert.ok(args.includes('--model'))
+        assert.equal(args[args.indexOf('--model') + 1], model)
+      }
+    }
+  }
+})
+
+test('parallel Terminal watches allow one manual recovery while keeping other replies separate', async (t) => {
+  const { deps, root, plan, ids, calls } = fixture(t)
+  plan.steps = [
+    task('Author', [], { interactive: true }),
+    task('Audit', [], { interactive: true, target: 'new:claude-code' }),
+    task('Join', [0, 1], { interactive: true, target: 'new:opencode' }),
+  ]
+  const watches = new Map()
+  deps.watch = (id, receive) => {
+    assert.ok(!watches.has(id))
+    watches.set(id, receive)
+    return () => watches.delete(id)
+  }
+  let connect
+  deps.onLaunch = (_, fn) => {
+    connect = fn
+    return () => {
+      connect = undefined
+    }
+  }
+  deps.open = async (turn) => {
+    calls.push(turn)
+  }
+  const runs = new WorkflowRuns(join(root, 'terminal.sqlite'), deps)
+  const state = runs.command('start', plan)
+  await delay(10)
+  assert.deepEqual(
+    calls.map((c) => c.agent),
+    ['codex', 'claude-code'],
+  )
+  connect('codex', root, ids[0])
+  assert.equal(watches.size, 2)
+  watches.get('claude-code:' + calls[1].session)(root, null, '')
+  await delay(10)
+  assert.equal(state.nodes[1].phase, 'blocked')
+  assert.equal(state.nodes[0].phase, 'manual')
+  runs.command('accept', undefined, { index: 1, reply: 'Audit evidence' })
+  await delay(10)
+  assert.equal(calls.length, 2)
+  assert.equal(watches.size, 1)
+  watches.get('codex:' + ids[0])(root, null, 'Implementation evidence')
+  await delay(10)
+  assert.equal(calls.length, 3)
+  assert.match(calls[2].prompt, /Implementation evidence.*Audit evidence/s)
+  watches.get('opencode:' + calls[2].session)(root, null, 'Verified')
+  assert.equal(await finish(state), 'complete')
+  assert.deepEqual(
+    state.results.map((r) => r.index),
+    [1, 0, 2],
+  )
+  assert.equal(watches.size, 0)
+})
+
+test('stopping parallel Terminal nodes preserves both sessions for individual recovery after restart', async (t) => {
+  const { deps, root, plan, calls } = fixture(t)
+  plan.steps = ['claude-code', 'opencode'].map((agent) =>
+    task('Work', [], { interactive: true, target: 'new:' + agent }),
+  )
+  let watching = 0
+  deps.watch = () => {
+    watching++
+    return () => {
+      watching--
+    }
+  }
+  deps.open = async (turn) => {
+    calls.push(turn)
+  }
+  const file = join(root, 'restart.sqlite')
+  const runs = new WorkflowRuns(file, deps)
+  const state = runs.command('start', plan)
+  await delay(10)
+  assert.equal(watching, 2)
+  runs.command('stop')
+  assert.equal(await finish(state), 'stopped')
+  assert.equal(watching, 0)
+  const restored = new WorkflowRuns(file, deps)
+  const recovering = restored.command('accept', undefined, { index: 1, reply: 'Second' })
+  assert.equal(await finish(recovering), 'stopped')
+  assert.equal(recovering.index, 0)
+  restored.command('accept', undefined, { index: 0, reply: 'First' })
+  assert.equal(await finish(recovering), 'complete')
+  assert.deepEqual(
+    recovering.results.map((r) => r.session),
+    [calls[1].session, calls[0].session],
+  )
+  assert.equal(calls.length, 2)
 })

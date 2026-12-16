@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
   ArrowRight,
-  ArrowUp,
   Plus,
   Repeat2,
   Play,
@@ -18,12 +17,16 @@ import {
   canRestartReview,
   canLinkSession,
   validSession,
+  workflowRoles,
   sessionOwner,
   type Workflow,
   type WorkflowState,
   type WorkflowStep,
   type WorkflowOperation,
 } from '@shared/workflows'
+import { graphFor, removeStep } from '@shared/workflow-graph'
+import { applyTemplate, templates } from '@shared/workflow-templates'
+import { Connections, WorkflowCanvas } from './workflow-graph'
 import { PageHeading } from './ui/page-heading'
 import { Button } from './ui/button'
 import { Select } from './ui/select'
@@ -45,6 +48,7 @@ function draft(projectId: string, source?: string): Workflow {
     rounds: 1,
     steps: [
       {
+        after: [],
         target: source ?? 'new:codex',
         prompt: source ? summarize : '',
         save: false,
@@ -60,9 +64,26 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   const sessions = [...snapshot.sessions, ...snapshot.history]
   const [projects, setProjects] = useState<MemoryProject[]>([])
   const [plan, setPlan] = useState<Workflow>(() => draft(''))
-  const [run, setRun] = useState<WorkflowState | null>(null)
+  const [current, setRun] = useState<WorkflowState | null>(null)
   const [runs, setRuns] = useState<Awaited<ReturnType<typeof window.buddy.runs>>>([])
   const [sessionInput, setSessionInput] = useState('')
+  const i = Math.min(selected, plan.steps.length - 1)
+  const graph = graphFor(plan.steps)
+  const progress = current?.nodes?.[i]
+  const run =
+    current && progress && progress.phase !== 'waiting'
+      ? {
+          ...current,
+          index: i,
+          session: undefined,
+          agent: undefined,
+          recovery: undefined,
+          error: undefined,
+          preview: undefined,
+          activity: undefined,
+          ...progress,
+        }
+      : current
   const linking = run && canLinkSession(run)
   const sessionId = linking ? sessionInput.trim() : undefined
   const linkReady = !!run?.agent && validSession(run.agent, sessionId)
@@ -70,17 +91,17 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   const [now, setNow] = useState(Date.now())
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
-  const i = Math.min(selected, plan.steps.length - 1)
   const step = plan.steps[i]!
   useEffect(() => {
     document
       .querySelector('[data-workflow-node="' + i + '"]')
       ?.scrollIntoView({ block: 'nearest', inline: 'center' })
-  }, [i])
+  }, [i, graph.layers[i]])
   useEffect(() => {
-    if (run && activeWorkflow(run)) setSelected(run.index)
-  }, [run?.id, run?.index])
-  const running = activeWorkflow(run)
+    if (current && (!progress || progress.phase === 'complete')) setSelected(current.index)
+  }, [current?.id, current?.index])
+  const running = activeWorkflow(current)
+  const stepRunning = activeWorkflow(run)
   const project = projects.find((p) => p.id === plan.projectId)
   const available = project
     ? sessions.filter((s) => belongs(project, s) && validSession(s.harness, s.providerSessionId))
@@ -103,7 +124,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   useEffect(() => {
     setSessionInput('')
     setHandoff(run?.preview ?? '')
-  }, [run?.id, run?.index, run?.round, run?.preview, run?.results.length])
+  }, [run?.id, run?.index, run?.round, run?.preview, run?.phase])
   async function addProject(from?: SessionRecord) {
     setBusy(true)
     try {
@@ -118,6 +139,8 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               : {
                   ...step,
                   target: from.id,
+                  isolated: false,
+                  model: undefined,
                   observe: !!active(from),
                   prompt: step.prompt || summarize,
                 },
@@ -228,7 +251,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           id: run?.id,
           sessionId: op === 'accept' || op === 'watch' ? sessionId : undefined,
           reply: op === 'accept' ? handoff : undefined,
-          index,
+          index: index ?? run?.index,
         },
       )
       setRun(state)
@@ -250,44 +273,26 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       steps: plan.steps.map((step, i) => (i === index ? { ...step, ...changes } : step)),
     })
   }
+  function toggleInput(j: number) {
+    const refs = graph.parents[i]!
+    const after = refs.includes(j)
+      ? refs.filter((k) => k !== j)
+      : [...refs, j].sort((a, b) => a - b)
+    update(i, {
+      after,
+      observe: false,
+      ...(!after.length ? { retries: 0, returnTo: undefined, repeat: false } : {}),
+    })
+  }
   function remove(index: number) {
-    const steps = plan.steps
-      .filter((_, i) => i !== index)
-      .map((step) => {
-        if (!step.target.startsWith('step:')) return step
-        const ref = Number(step.target.slice(5))
-        return ref < index ? step : { ...step, target: ref === index ? '' : 'step:' + (ref - 1) }
-      })
-    if (steps[index]) steps[index] = { ...steps[index]!, retries: 0 }
+    const steps = removeStep(plan.steps, index)
     setSelected(Math.max(0, index - 1))
     setPlan({ ...plan, steps })
   }
-  function review() {
-    const first = plan.steps[0]!
-    setPlan({
-      ...plan,
-      steps: [
-        {
-          ...first,
-          name:
-            first.name ||
-            (first.target.startsWith('new:') ? 'Implement feature' : 'Session handoff'),
-          prompt: first.observe
-            ? first.prompt
-            : first.prompt || (first.target.startsWith('new:') ? '' : summarize),
-        },
-        {
-          name: 'Review changes',
-          interactive: true,
-          target: 'new:claude-code',
-          prompt:
-            'Review the implementation and diff for regressions and missing tests. Return actionable findings.',
-          save: false,
-          retries: 2,
-        },
-      ],
-    })
-    setSelected(1)
+  function useTemplate(key: keyof typeof templates) {
+    setPlan(applyTemplate(plan, key))
+    setSelected(key === 'Implement and review' ? 1 : 0)
+    setError('')
   }
   const needsObserver = plan.steps.some(
     (step, index) =>
@@ -295,6 +300,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   )
   const ready =
     !!project &&
+    !graph.issue &&
     plan.steps.every(
       (step) =>
         (step.observe || step.prompt.trim()) &&
@@ -303,90 +309,78 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           step.target.startsWith('step:') ||
           available.some((s) => s.id === step.target)),
     )
-  function add() {
+  function add(independent = false) {
     setSelected(plan.steps.length)
     setPlan({
       ...plan,
       steps: [
         ...plan.steps,
-        { target: 'new:claude-code', prompt: '', save: false, interactive: true },
+        {
+          target: 'new:claude-code',
+          prompt: '',
+          save: false,
+          interactive: true,
+          after: independent ? [] : [i],
+        },
       ],
     })
   }
   function card(node: WorkflowStep, index: number) {
     const target = resolvedTarget(index)
     const session = available.find((s) => s.id === target)
-    const sessionId = run?.sessions[index] ?? (run?.index === index ? run.session : undefined)
+    const sessionId = run?.sessions[index] ?? run?.nodes?.[index]?.session
     const agent = harnessFor(snapshot, stepAgent(index))
     const count = run?.results.filter((r) => r.index === index).length
+    const refs = graph.parents[index]!
     const status =
-      run?.index === index
-        ? run.phase
-        : count
-          ? 'Finished · ' + count + ' turn' + (count > 1 ? 's' : '')
-          : index
-            ? 'After step ' + index
-            : 'Manual start'
+      current?.nodes?.[index]?.phase ??
+      (count
+        ? 'Finished · ' + count
+        : refs.length
+          ? 'After ' + refs.map((j) => j + 1).join(', ')
+          : 'Independent start')
     return (
-      <li key={index} className="relative flex items-center">
-        {index > 0 && (
-          <span aria-hidden className="flex w-12 items-center text-muted-foreground">
-            <span className="h-px flex-1 bg-current" />
-            <ArrowRight size={17} />
-            <span className="h-px flex-1 bg-current" />
-          </span>
-        )}
-        <button
-          data-workflow-node={index}
-          aria-pressed={index === i}
-          onClick={() => setSelected(index)}
-          className={
-            'w-[196px] rounded-2xl border bg-card text-left shadow-sm transition-colors hover:bg-secondary ' +
-            (i === index ? 'border-primary ring-2 ring-primary/25' : 'border-border')
-          }
-        >
-          <span className="flex items-center gap-3 p-4">
-            <SessionAvatar
-              avatar={session ?? avatarFor(snapshot, agent.id)}
-              harness={agent}
-              className="size-8"
-              compactBadge
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium">{agent.name}</span>
-              <span className="block truncate text-[11px] text-muted-foreground">
-                {sessionId
-                  ? 'Session · ' + sessionId.slice(0, 8)
-                  : node.target.startsWith('step:')
-                    ? 'Step ' + (Number(node.target.slice(5)) + 1) + ' session'
-                    : (session?.name ?? (target ? 'New session' : 'Choose session'))}
-              </span>
-            </span>
-            <span className="font-mono text-[10px] text-muted-foreground">
-              {String(index + 1).padStart(2, '0')}
+      <button
+        data-workflow-node={index}
+        aria-pressed={index === i}
+        onClick={() => setSelected(index)}
+        className={
+          'h-48 w-[196px] rounded-2xl border bg-card text-left shadow-sm transition-colors hover:bg-secondary ' +
+          (i === index ? 'border-primary ring-2 ring-primary/25' : 'border-border')
+        }
+      >
+        <span className="flex items-center gap-3 p-4">
+          <SessionAvatar
+            avatar={session ?? avatarFor(snapshot, agent.id)}
+            harness={agent}
+            className="size-8"
+            compactBadge
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-medium">{agent.name}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {sessionId
+                ? 'Session · ' + sessionId.slice(0, 8)
+                : node.target.startsWith('step:')
+                  ? 'Step ' + (Number(node.target.slice(5)) + 1) + ' session'
+                  : (session?.name ?? (target ? 'New session' : 'Choose session'))}
             </span>
           </span>
-          <span className="block truncate px-4 text-sm font-semibold">
-            {node.name || 'Step ' + (index + 1)}
+          <span className="font-mono text-[10px] text-muted-foreground">
+            {String(index + 1).padStart(2, '0')}
           </span>
-          <span className="mx-4 mt-2 mb-4 line-clamp-2 h-10 break-words text-xs leading-5 text-muted-foreground">
-            {node.observe ? 'Use current turn’s final reply' : node.prompt || 'Add a prompt…'}
-          </span>
-          <span className="flex items-center gap-2 border-t border-border px-4 py-3 text-[11px] text-muted-foreground">
-            {index ? <ArrowRight size={12} /> : <Play size={11} />} {status}
-            {node.save && <Database size={12} className="ml-auto" />}
-          </span>
-        </button>
-        {!!node.retries && (
-          <button className="workflow-return" onClick={() => setSelected(index)}>
-            <ArrowUp size={14} />
-            <span>
-              <Repeat2 size={13} />
-              Findings · {node.retries} {node.retries === 1 ? 'retry' : 'retries'}
-            </span>
-          </button>
-        )}
-      </li>
+        </span>
+        <span className="block truncate px-4 text-sm font-semibold">
+          {node.name || 'Step ' + (index + 1)}
+        </span>
+        <span className="mx-4 mt-2 mb-4 line-clamp-2 h-10 break-words text-xs leading-5 text-muted-foreground">
+          {node.observe ? 'Use current turn’s final reply' : node.prompt || 'Add a prompt…'}
+        </span>
+        <span className="flex items-center gap-2 border-t border-border px-4 py-3 text-[11px] text-muted-foreground">
+          {refs.length ? <ArrowRight size={12} /> : <Play size={11} />} {status}
+          {node.save && <Database size={12} className="ml-auto" />}
+        </span>
+      </button>
     )
   }
   return (
@@ -407,7 +401,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           {running ? (
             <Button
               variant="danger"
-              disabled={busy || run?.phase === 'stopping'}
+              disabled={busy || current?.phase === 'stopping'}
               onClick={() => void action('stop')}
             >
               <Square />
@@ -431,6 +425,32 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           )}
         </div>
       </PageHeading>
+      {!run && (
+        <fieldset disabled={busy} className="mb-3 flex flex-wrap items-center gap-2">
+          <input
+            aria-label="Workflow name"
+            className="min-w-40 flex-1 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+            placeholder="Untitled workflow"
+            value={plan.name ?? ''}
+            maxLength={80}
+            onChange={(e) => setPlan({ ...plan, name: e.target.value })}
+          />
+          {plan.steps.length === 1 && (
+            <Select
+              aria-label="Start from template"
+              value=""
+              onChange={(e) => useTemplate(e.target.value as keyof typeof templates)}
+            >
+              <option disabled value="">
+                Start from template…
+              </option>
+              {Object.keys(templates).map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </Select>
+          )}
+        </fieldset>
+      )}
       {!!runs.length && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <Select
@@ -442,8 +462,9 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
             <option value="">New workflow</option>
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
+                {r.name && r.name + ' · '}
                 {new Date(r.started).toLocaleString()} · {r.id.slice(0, 5)} ·{' '}
-                {run?.id === r.id ? run.phase : r.phase}
+                {current?.id === r.id ? current.phase : r.phase}
               </option>
             ))}
           </Select>
@@ -495,6 +516,21 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       )}
       {run && (
         <div role="status" className="mb-4 rounded-xl border border-border bg-card p-4 text-sm">
+          {current?.nodes && plan.steps.length > 1 && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+              <span>Run · {current.phase}</span>
+              {Object.entries(current.nodes).map(([key, node]) => (
+                <button
+                  key={key}
+                  aria-pressed={Number(key) === i}
+                  className="rounded-lg border border-border px-2 py-1 aria-pressed:border-primary"
+                  onClick={() => setSelected(Number(key))}
+                >
+                  Step {Number(key) + 1} · {node.phase}
+                </button>
+              ))}
+            </div>
+          )}
           <span className="font-medium capitalize">
             {run.phase === 'review'
               ? 'Review needed'
@@ -506,7 +542,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           {run.phase === 'draft' && <span> · Choose Use as template to edit or run.</span>}
           {run.error && <span className="mt-2 block text-error">{run.error}</span>}
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            {running && (
+            {stepRunning && (
               <span>
                 {Math.max(0, Math.floor((now - run.started) / 1000))}s ·{' '}
                 {liveSession?.status === 'needs-attention'
@@ -530,7 +566,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 Copy ID · {run.session.slice(0, 8)}
               </Button>
             )}
-            {running && run.phase === 'manual' && (
+            {stepRunning && run.phase === 'manual' && (
               <span>
                 {run.session
                   ? 'Waiting for a final reply.'
@@ -548,7 +584,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 Stop and take over in Terminal
               </Button>
             )}
-            {!running && run.phase !== 'complete' && run.phase !== 'draft' && (
+            {!stepRunning && run.phase !== 'complete' && run.phase !== 'draft' && (
               <>
                 {canRestartReview(run) && observerReady(run.agent) && (
                   <Button
@@ -621,7 +657,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               </Button>
             </div>
           )}
-          {!running && (run.session || linking) && run.phase !== 'complete' && (
+          {!stepRunning && (run.session || linking) && run.phase !== 'complete' && (
             <details className="mt-3" open={!!run.preview || !!linking}>
               <summary className="cursor-pointer">Review or replace handoff</summary>
               <p className="my-2 text-xs">
@@ -734,9 +770,22 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 ))}
               </Select>
               {!run && (
-                <div className="ml-auto flex gap-1">
+                <div className="ml-auto flex flex-wrap gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={plan.steps.length >= 100}
+                    onClick={() => add(true)}
+                  >
+                    <Plus />
+                    Independent session
+                  </Button>
                   {plan.steps.length === 1 && (
-                    <Button size="sm" variant="ghost" onClick={review}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => useTemplate('Implement and review')}
+                    >
                       <Repeat2 />
                       Add review loop
                     </Button>
@@ -746,7 +795,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                     variant="outline"
                     className="bg-card"
                     disabled={plan.steps.length >= 100}
-                    onClick={add}
+                    onClick={() => add()}
                   >
                     <Plus />
                     Add session
@@ -754,9 +803,24 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 </div>
               )}
             </fieldset>
-            <div className="flex min-h-80 flex-1 items-center overflow-x-auto">
-              <ol className="mx-auto flex w-max px-6 pt-6 pb-20">{plan.steps.map(card)}</ol>
-            </div>
+            {!run && graph.issue && (
+              <p role="alert" className="mx-4 rounded-lg bg-card p-3 text-xs text-error">
+                {graph.issue}
+              </p>
+            )}
+            {!run && new Set(graph.layers).size < plan.steps.length && (
+              <p className="mx-4 text-xs text-muted-foreground">
+                Parallel sessions share files unless you choose separate Git worktrees.
+              </p>
+            )}
+            <WorkflowCanvas
+              graph={graph}
+              steps={plan.steps}
+              selected={i}
+              card={card}
+              toggle={!run && !busy ? toggleInput : undefined}
+              select={setSelected}
+            />
             <fieldset
               disabled={busy || !!run}
               className="m-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3 text-xs"
@@ -832,7 +896,9 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   const session = available.find((s) => s.id === target)
                   update(i, {
                     target,
-                    observe: !i && !!session && !!active(session),
+                    model: undefined,
+                    isolated: false,
+                    observe: !graph.parents[i]!.length && !!session && !!active(session),
                     interactive: true,
                   })
                 }}
@@ -847,9 +913,9 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                     </option>
                   ))}
                 </optgroup>
-                {i > 0 && (
+                {!!graph.ancestors[i]!.size && (
                   <optgroup label="Continue a previous step">
-                    {plan.steps.slice(0, i).map((_, j) => (
+                    {[...graph.ancestors[i]!].map((j) => (
                       <option key={j} value={'step:' + j}>
                         Return to step {j + 1}’s session
                       </option>
@@ -880,7 +946,23 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   )}
               </Select>
             </label>
-            {!i && linked && (
+            {step.target.startsWith('new:') && (
+              <label className="block leading-5">
+                <input
+                  type="checkbox"
+                  checked={!!step.isolated}
+                  onChange={(e) => update(i, { isolated: e.target.checked })}
+                />{' '}
+                Use separate Git worktree
+                {step.isolated && (
+                  <span className="mt-1 block break-all text-muted-foreground">
+                    {current?.worktrees?.[i] ??
+                      'Starts at HEAD without local edits. The checkout stays on disk after clearing the run.'}
+                  </span>
+                )}
+              </label>
+            )}
+            {!graph.parents[i]!.length && linked && (
               <label className="flex gap-2">
                 <input
                   type="checkbox"
@@ -926,12 +1008,53 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 value={step.observe ? '' : step.prompt}
                 onChange={(e) => update(i, { prompt: e.target.value })}
               />
-              <span className="mt-2 block leading-5 text-muted-foreground">
-                {i
-                  ? 'Runs after step ' + i + ' with its final reply.'
-                  : 'Waits for active work to finish.'}
-              </span>
             </label>
+            {!step.observe && (
+              <>
+                <label className="block">
+                  Role
+                  <Select
+                    aria-label="Session role"
+                    className="mt-2 w-full"
+                    value={step.role ?? ''}
+                    onChange={(e) =>
+                      update(i, { role: (e.target.value || undefined) as WorkflowStep['role'] })
+                    }
+                  >
+                    <option value="">Custom prompt only</option>
+                    {Object.keys(workflowRoles).map((role) => (
+                      <option key={role} value={role}>
+                        {role[0]!.toUpperCase() + role.slice(1)}
+                      </option>
+                    ))}
+                  </Select>
+                  {step.role && (
+                    <span className="mt-2 block leading-5 text-muted-foreground">
+                      {workflowRoles[step.role]}
+                    </span>
+                  )}
+                </label>
+                <label className="block">
+                  Model override
+                  <input
+                    className="mt-2 block w-full rounded-lg border border-border bg-background p-2.5"
+                    placeholder="Agent default"
+                    maxLength={128}
+                    value={step.model ?? ''}
+                    onChange={(e) => update(i, { model: e.target.value || undefined })}
+                  />
+                </label>
+              </>
+            )}
+            {plan.steps.length > 1 && (
+              <Connections
+                toggle={toggleInput}
+                graph={graph}
+                selected={i}
+                steps={plan.steps}
+                update={(changes) => update(i, changes)}
+              />
+            )}
             <label className="block border-t border-border pt-4">
               <span className="flex items-center justify-between font-medium">
                 Suggest memories
@@ -945,30 +1068,6 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 Keep selected notes locally for review in Memory.
               </span>
             </label>
-            {i > 0 && (
-              <label className="block border-t border-border pt-4 font-medium">
-                On review findings
-                <Select
-                  aria-label="Review retries"
-                  className="mt-2 w-full bg-background"
-                  value={step.retries ?? 0}
-                  onChange={(e) => update(i, { retries: Number(e.target.value) })}
-                >
-                  <option value={0}>Continue without a review gate</option>
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <option key={n} value={n}>
-                      Return to step {i} · up to {n} {n === 1 ? 'retry' : 'retries'}
-                    </option>
-                  ))}
-                </Select>
-                {!!step.retries && (
-                  <span className="mt-2 block font-normal leading-5 text-muted-foreground">
-                    Approval continues the run. Findings trigger an automatic fix and another
-                    review. Unclear results or unresolved findings at the limit stop the run.
-                  </span>
-                )}
-              </label>
-            )}
             {!run && plan.steps.length > 1 && (
               <Button size="sm" variant="ghost" onClick={() => remove(i)}>
                 <Trash2 />

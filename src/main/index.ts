@@ -763,6 +763,7 @@ if (!app.requestSingleInstanceLock()) {
           throw new Error('Project storage and integrations must be ready.')
         return (workflows ??= new WorkflowRuns(join(app.getPath('userData'), 'workflows.sqlite'), {
           memory,
+          worktreeRoot: join(app.getPath('userData'), 'worktrees'),
           get: workflowSession,
           onLaunch: (attempt, receive) => {
             if (!bridge) throw new WorkflowError('manual', 'Tracking unavailable.')
@@ -795,7 +796,11 @@ if (!app.requestSingleInstanceLock()) {
         if (operation === 'copy') {
           const state = await registry().command('status', undefined, options)
           const index = options?.index ?? state?.index
-          const id = state && (index === state.index ? state.session : state.sessions[index])
+          const id =
+            state &&
+            (state.nodes?.[index]?.session ??
+              state.sessions[index] ??
+              (index === state.index ? state.session : undefined))
           if (id) clipboard.writeText(id)
           return state
         }

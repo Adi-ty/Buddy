@@ -148,7 +148,7 @@ export interface BuddyAPI {
     plan?: Workflow,
     options?: RunOptions,
   ): Promise<WorkflowState | null>
-  runs(): Promise<Pick<WorkflowState, 'id' | 'phase' | 'started' | 'index'>[]>
+  runs(): Promise<(Pick<WorkflowState, 'id' | 'phase' | 'started' | 'index'> & { name?: string })[]>
   memory: MemoryAPI
   getSnapshot(): Promise<BuddySnapshot>
   onSnapshot(listener: (snapshot: BuddySnapshot) => void): () => void

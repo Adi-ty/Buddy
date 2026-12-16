@@ -22,9 +22,10 @@ export function terminalIdentity(agent: Turn['agent']) {
 
 export function terminalArguments(turn: Turn, fresh: boolean) {
   const { agent, session, prompt } = turn
+  const override = turn.model ? ['--model', turn.model] : []
   if (fresh && agent === 'codex') {
     if (!turn.attempt || session) throw new Error('Missing Codex launch identity.')
-    return ['--', prompt]
+    return [...override, '--', prompt]
   }
   if (!validSession(agent, session)) throw new Error('Missing session ID.')
   const args =
@@ -34,6 +35,7 @@ export function terminalArguments(turn: Turn, fresh: boolean) {
         ? ['resume', session]
         : ['--session', session]
   if (fresh && agent === 'claude-code' && turn.name) args.push('--name', turn.name)
+  args.push(...override)
   if (prompt) args.push(agent === 'opencode' ? '--prompt' : '--', prompt)
   return args
 }

@@ -164,6 +164,39 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
   )
   await js(dashboard, `window.buddy.workflow('clear',undefined,{id:'${other.id}'})`)
   await click(dashboard, 'Clear run')
+  await until(
+    () => js(dashboard, `!!document.querySelector('[title="Disconnect step 1 → 2"]')`),
+    'workflow ready to edit',
+  )
+  await clickSelector(dashboard, '[title="Disconnect step 1 → 2"]')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `!document.querySelector('[aria-label="Wait for step 1"]').checked && !document.querySelector('[aria-label="Loop type"]')`,
+      ),
+    'detached session',
+  )
+  await clickSelector(dashboard, '[title="Connect step 1 → 2"]')
+  await click(dashboard, 'Independent session')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.querySelector('[data-workflow-node="2"]')?.textContent.includes('Independent start')`,
+      ),
+    'independent session',
+  )
+  await clickSelector(dashboard, '[aria-label="Wait for step 1"]')
+  await clickSelector(dashboard, '[aria-label="Wait for step 2"]')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.querySelector('[data-workflow-node="2"]')?.textContent.includes('After 1, 2')`,
+      ),
+    'joined session',
+  )
   await clickSelector(dashboard, 'a[href="/settings"]')
   await until(
     () => js(dashboard, `document.body.textContent.includes('Download & enable')`),

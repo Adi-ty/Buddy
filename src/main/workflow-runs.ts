@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync } from 'node:fs'
-import { Workflows, type Dependencies } from './workflows'
+import { interruptRun, Workflows, type Dependencies } from './workflows'
 import {
   activeWorkflow,
   type WorkflowState,
@@ -26,16 +26,7 @@ export class WorkflowRuns {
     for (const row of this.db.prepare('SELECT data FROM runs ORDER BY rowid').all()) {
       const state = JSON.parse(String(row.data)) as WorkflowState
       if (activeWorkflow(state)) {
-        if (state.phase === 'manual' || (state.phase === 'stopping' && state.session))
-          state.recovery ??= 'watch'
-        state.phase = state.finished ? 'complete' : 'stopped'
-        state.error = state.finished
-          ? undefined
-          : state.recovery
-            ? 'Buddy closed during ' +
-              state.recovery +
-              '. Check the session and choose how to continue.'
-            : 'Buddy closed during this step. Check the session before retrying.'
+        interruptRun(state)
         this.save(state)
       }
       this.create(state)
@@ -44,7 +35,7 @@ export class WorkflowRuns {
   list() {
     return [...this.runners.values()].reverse().map((r) => {
       const { id, phase, index, started } = r.state!
-      return { id, phase, index, started }
+      return { id, phase, index, started, name: r.state!.plan.name }
     })
   }
   private save(state: WorkflowState) {
@@ -67,22 +58,13 @@ export class WorkflowRuns {
       },
     })
     if (state) {
-      runner.state = state
+      runner.restore(state)
       this.runners.set(state.id, runner)
     }
     return runner
   }
   externalPrompt(key: string) {
-    const runner = this.runners.get(this.locks.get(key) ?? '')
-    const state = runner?.state
-    if (runner && state?.phase === 'running' && state.agent + ':' + state.session === key) {
-      state.events.push({
-        at: Date.now(),
-        index: state.index,
-        message: 'External prompt detected. Switching to the terminal reply.',
-      })
-      runner.transfer('watch')
-    }
+    this.runners.get(this.locks.get(key) ?? '')?.externalPrompt(key)
   }
   stop() {
     for (const r of this.runners.values()) r.stop()
@@ -107,12 +89,18 @@ export class WorkflowRuns {
     }
     if (op === 'open' && Number.isInteger(options.index))
       return runner.openResult(options.index!, (key) => this.locks.has(key))
-    if (op === 'restartReview') return runner.restartReview()
-    if (op === 'takeover' && runner.state?.phase === 'running') runner.transfer('takeover')
+    if (op === 'restartReview') return runner.resume(op, undefined, undefined, options.index)
+    if (
+      op === 'takeover' &&
+      (options.index === undefined
+        ? runner.state?.phase
+        : runner.state?.nodes?.[options.index]?.phase) === 'running'
+    )
+      runner.transfer('takeover', options.index)
     else if (op === 'stop') runner.stop()
     else if (op === 'retry' || op === 'accept' || op === 'watch' || op === 'takeover')
-      runner.resume(op, options.reply, options.sessionId)
+      runner.resume(op, options.reply, options.sessionId, options.index)
     else if (op !== 'status') throw new Error('Invalid workflow operation.')
-    return runner.state
+    return runner.status()
   }
 }
