@@ -84,8 +84,8 @@ module.exports = async function memorySmoke({
   await js(
     dashboard,
     `(() => {
-    const toggle = document.querySelector('input[aria-label="Open in Terminal for step 1"]')
-    if (!toggle?.checked) throw Error('Codex should default to Terminal')
+    const toggle = document.querySelector('input[aria-label="Interactive session for step 1"]')
+    if (!toggle?.checked) throw Error('Codex should default to interactive mode')
     toggle.click()
   })()`,
   )
@@ -168,8 +168,8 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
   await js(
     dashboard,
     `(() => {
-    const toggle = document.querySelector('input[aria-label="Open in Terminal for step 2"]')
-    if (!toggle?.checked) throw Error('Claude review should default to Terminal')
+    const toggle = document.querySelector('input[aria-label="Interactive session for step 2"]')
+    if (!toggle?.checked) throw Error('Claude review should default to interactive mode')
     toggle.click()
   })()`,
   )

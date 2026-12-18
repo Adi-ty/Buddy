@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -32,6 +33,7 @@ export async function codexFixture(socketPath, threadId = 'native-thread') {
     ],
   ])
   let autoResolve = true
+  let workflow = false
   const key = (id) => JSON.stringify(id)
   const send = (peer, message) => {
     if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify(message))
@@ -80,6 +82,17 @@ export async function codexFixture(socketPath, threadId = 'native-thread') {
         for (const request of requests.values())
           if (request.params.threadId === message.params.threadId)
             send(peer, { id: request.id, method: request.method, params: request.params })
+      } else if (workflow && message.method === 'thread/start') {
+        const id = randomUUID()
+        const thread = { id, cwd: message.params.cwd, status: { type: 'idle' } }
+        threads.set(id, thread)
+        state.subscriptions.add(id)
+        result = { thread }
+      } else if (workflow && message.method === 'turn/start') {
+        const turn = { id: randomUUID(), status: 'inProgress' }
+        const threadId = message.params.threadId
+        broadcast(threadId, { method: 'turn/started', params: { threadId, turn } })
+        result = { turn }
       } else if (message.method !== 'initialized') {
         throw new Error('Unexpected client mutation: ' + message.method)
       }
@@ -115,6 +128,9 @@ export async function codexFixture(socketPath, threadId = 'native-thread') {
     decisions,
     broadcast,
     resolveRequest,
+    enableWorkflow: () => {
+      workflow = true
+    },
     holdResolution: () => {
       autoResolve = false
     },

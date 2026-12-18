@@ -200,6 +200,31 @@ process.stdin.on('end',()=>{
   assert.equal(result.reply, prompt)
 })
 
+test('optional verification gaps reach review while required work and questions pause the chain', async (t) => {
+  const { runner, plan, deps, calls, ids } = fixture(t)
+  plan.steps.pop()
+  plan.steps[1].role = 'reviewer'
+  let reply = 'BUDDY_BLOCKED — Live verification requires API access.'
+  deps.turn = async (turn) => {
+    calls.push(turn)
+    if (turn.agent === 'codex') return { session: ids[0], reply }
+    return { session: ids[1], reply: 'BUDDY_REVIEW: APPROVED' }
+  }
+  const blocked = runner.start(plan)
+  assert.equal(await finish(blocked), 'blocked')
+  assert.equal(calls.length, 1)
+  assert.match(blocked.error, /Live verification requires API access/)
+  assert.match(calls[0].prompt, /structured question tool/)
+  assert.match(calls[0].prompt, /optional checks/)
+  reply = 'Classifier implemented. Mocked tests passed. Live verification unavailable due to DNS.'
+  for (const retries of [0, 1]) {
+    plan.steps[1].retries = retries
+    assert.equal(await finish(runner.start(plan)), 'complete')
+    assert.equal(calls.at(-1).agent, 'claude-code')
+    assert.ok(calls.at(-1).prompt.includes(reply))
+  }
+})
+
 test('review gate fixes findings in the original session and continues only on approval', async (t) => {
   const { runner, plan, deps, calls, ids } = fixture(t)
   plan.steps[1].retries = 2
@@ -843,7 +868,7 @@ test('interactive Codex, OpenCode, and Claude hand off in order and resume the o
     const i = calls.length
     calls.push(turn)
     if (i === 0) {
-      assert.deepEqual(args, ['--', turn.prompt])
+      assert.deepEqual(args, ['--no-daemon', '--', turn.prompt])
       assert.ok(turn.attempt)
       const connect = launches.get(turn.attempt)
       connect('claude-code', root, ids[1])
@@ -1396,4 +1421,41 @@ test('a second review cannot turn an earlier review gate into a fixer and bypass
     task('Release', [2]),
   ]
   assert.throws(() => runner.start(plan), /review.*step 2/i)
+})
+
+test('OpenCode V2 reads only the final text of the watched execution', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { openCodeReply } = await loadSource('src/main/workflow-opencode.ts')
+  const file = join(fixture(t).root, 'v2.db')
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  db.exec(
+    'CREATE TABLE session_message(session_id TEXT,type TEXT,seq INTEGER,time_updated INTEGER,data TEXT)',
+  )
+  const add = (seq, type, data) =>
+    db
+      .prepare("INSERT INTO session_message VALUES('ses_a',?,?,100,?)")
+      .run(type, seq, JSON.stringify(data))
+  add(1, 'assistant', {
+    finish: 'stop',
+    time: { completed: 98 },
+    content: [
+      { type: 'reasoning', text: 'private' },
+      { type: 'text', text: 'Approved' },
+      { type: 'tool', text: 'hidden' },
+    ],
+  })
+  add(2, 'idle', { outcome: 'succeeded' })
+  assert.equal(openCodeReply('ses_a', 50, file), 'Approved')
+  assert.equal(openCodeReply('ses_a', 99, file), '')
+  assert.equal(openCodeReply('ses_b', 50, file), '')
+  add(3, 'user', { text: 'next' })
+  assert.equal(openCodeReply('ses_a', 50, file), '')
+  add(4, 'assistant', {
+    time: { completed: 100 },
+    finish: 'stop',
+    content: [{ type: 'text', text: 'partial' }],
+  })
+  add(5, 'idle', { outcome: 'failed' })
+  assert.equal(openCodeReply('ses_a', 50, file), '')
 })

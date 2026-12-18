@@ -1,6 +1,6 @@
 import { CompanionHandle } from './companion-handle'
 import { harnessFor } from '@/lib/harness'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react'
 import {
   companionRecords,
@@ -43,7 +43,7 @@ export function OverlaySessions({ snapshot }: { snapshot: BuddySnapshot }) {
   const { notice, setNotice, reportError } = useNotice()
   const [selection, setSelection] = useState<{
     familyId: string
-    sessionId: string | null
+    sessionId: string
   } | null>(null)
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -78,6 +78,27 @@ export function OverlaySessions({ snapshot }: { snapshot: BuddySnapshot }) {
     now,
   )
   const sessions = families.map((family) => family.summary)
+  const expanded = snapshot.overlay.expanded
+  const owners = new Map(
+    families.flatMap((family) =>
+      family.members.map((member) => [member.id, family.root.id] as const),
+    ),
+  )
+  const requests = (snapshot.requests ?? [])
+    .filter((request) => owners.has(request.sessionId))
+    .sort((a, b) => a.createdAt - b.createdAt)
+  const next = requests[0]
+  const familyId = next && owners.get(next.sessionId)
+  const showNextRequest = useEffectEvent(() => {
+    if (!expanded || !familyId || !next) return
+    // Keep the current answer intact when another session asks for input.
+    if (requests.some((request) => request.sessionId === selection?.sessionId)) return
+    setSelection({ familyId, sessionId: next.sessionId })
+  })
+  const requestIds = JSON.stringify(requests.map((request) => request.id))
+  useEffect(() => {
+    showNextRequest()
+  }, [expanded, familyId, requestIds])
   const subagents = snapshot.sessions.filter((session) => session.parentId).length
   if (!sessions.length) return null
   const attention = sessions.filter((session) => session.status === 'needs-attention')
@@ -93,7 +114,6 @@ export function OverlaySessions({ snapshot }: { snapshot: BuddySnapshot }) {
       setNotice({ error: true, text: 'Couldn’t open. Try again from Buddy’s menu.' }),
     )
   }
-  const expanded = snapshot.overlay.expanded
   const summary = attention.length
     ? `${attention.length} waiting for you`
     : errors
@@ -169,7 +189,14 @@ export function OverlaySessions({ snapshot }: { snapshot: BuddySnapshot }) {
                     expandable
                     now={now}
                     onSelect={() =>
-                      setSelection(selected ? null : { familyId: session.id, sessionId: null })
+                      setSelection(
+                        selected
+                          ? null
+                          : {
+                              familyId: session.id,
+                              sessionId: familyInputSession(family, requests).id,
+                            },
+                      )
                     }
                   >
                     {selected && (

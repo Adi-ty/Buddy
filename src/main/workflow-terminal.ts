@@ -25,7 +25,9 @@ export function terminalArguments(turn: Turn, fresh: boolean) {
   const override = turn.model ? ['--model', turn.model] : []
   if (fresh && agent === 'codex') {
     if (!turn.attempt || session) throw new Error('Missing Codex launch identity.')
-    return [...override, '--', prompt]
+    // A shared daemon was started before this launch and cannot inherit
+    // the attempt ID needed by the hook when native replies are unavailable.
+    return ['--no-daemon', ...override, '--', prompt]
   }
   if (!validSession(agent, session)) throw new Error('Missing session ID.')
   const args =
@@ -87,7 +89,11 @@ export async function terminal(turn: Turn, cli: WorkflowCli, fresh = false) {
       ].join('\n'),
       { mode: 0o700 },
     )
-    await promisify(execFile)('/usr/bin/open', ['-a', 'Terminal', script], { timeout: 10000 })
+    await promisify(execFile)(
+      '/usr/bin/open',
+      [...(turn.prompt ? ['-g'] : []), '-a', 'Terminal', script],
+      { timeout: 10000 },
+    )
     setTimeout(clean, 60000).unref()
   } catch {
     clean()

@@ -32,8 +32,15 @@ import { PageHeading } from './ui/page-heading'
 import { ConfirmDialog } from './ui/confirm-dialog'
 import { Button } from './ui/button'
 import { Select } from './ui/select'
+import { SessionRequests } from './session-requests'
 import { SessionAvatar } from './session-avatar'
 import { harnessFor, avatarFor } from '@/lib/harness'
+
+function phaseLabel(phase: WorkflowState['phase']) {
+  if (phase === 'manual') return 'running'
+  if (phase === 'review') return 'review needed'
+  return phase
+}
 
 function belongs(project: MemoryProject, session: SessionRecord) {
   return (
@@ -388,7 +395,7 @@ export function WorkflowPage({
           'needs the ' +
             agent.name +
             ' observer. Install it in Integrations' +
-            (node.observe ? '.' : ' or turn off Open in Terminal.'),
+            (node.observe ? '.' : ' or turn off Interactive session.'),
         )
     }
   }
@@ -414,20 +421,45 @@ export function WorkflowPage({
       ],
     })
   }
+  const selectedAgent = harnessFor(snapshot, stepAgent(i))
+  function stepStatus(index: number) {
+    const node = execution?.nodes?.[index]
+    if (!node) {
+      if (execution?.phase === 'complete') return 'complete'
+      const waiting = [...graph.waits[index]!].filter(
+        (j) => execution?.nodes?.[j]?.phase !== 'complete',
+      )
+      return waiting.length
+        ? 'Waiting for step' +
+            (waiting.length === 1 ? ' ' : 's ') +
+            waiting.map((j) => j + 1).join(', ')
+        : 'Queued'
+    }
+    if (node.phase === 'running' || node.phase === 'manual') {
+      if (
+        node.session &&
+        snapshot.requests?.some((r) => r.sessionId === node.agent + ':' + node.session)
+      )
+        return 'Needs reply'
+      if (node.phase === 'manual' && !node.session) return 'Connecting'
+      if (node.fixing) return 'Fixing findings'
+      const step = plan.steps[index]!
+      if (step.retries && !step.repeat)
+        return 'Review ' + ((execution?.attempts[index] ?? 0) + 1) + ' of ' + (step.retries + 1)
+    }
+    return phaseLabel(node.phase)
+  }
   function card(node: WorkflowStep, index: number) {
     const target = resolvedTarget(index)
     const session = available.find((s) => s.id === target)
     const sessionId = run?.sessions[index] ?? run?.nodes?.[index]?.session
     const agent = harnessFor(snapshot, stepAgent(index))
-    const count = run?.results.filter((r) => r.index === index).length
     const refs = graph.parents[index]!
-    const status =
-      current?.nodes?.[index]?.phase ??
-      (count
-        ? 'Finished · ' + count
-        : refs.length
-          ? 'After ' + refs.map((j) => j + 1).join(', ')
-          : 'Independent start')
+    const status = execution
+      ? stepStatus(index)
+      : refs.length
+        ? 'After ' + refs.map((j) => j + 1).join(', ')
+        : 'Independent start'
     return (
       <button
         data-workflow-node={index}
@@ -471,7 +503,10 @@ export function WorkflowPage({
           {node.observe ? 'Use current turn’s final reply' : node.prompt || 'Add a prompt…'}
         </span>
         <span className="flex items-center gap-2 border-t border-border px-4 py-3 text-[11px] text-muted-foreground">
-          {refs.length ? <ArrowRight size={12} /> : <Play size={11} />} {status}
+          {refs.length ? <ArrowRight size={12} /> : <Play size={11} />}{' '}
+          <span className="truncate capitalize" title={status}>
+            {status}
+          </span>
           {node.save && <Database size={12} className="ml-auto" />}
         </span>
       </button>
@@ -566,7 +601,7 @@ export function WorkflowPage({
                     <option key={r.id} value={r.id}>
                       {r.name || 'Untitled'} · {new Date(r.started).toLocaleString()} ·{' '}
                       {r.id.slice(0, 5)}
-                      {!isTemplate && ' · ' + r.phase}
+                      {!isTemplate && ' · ' + phaseLabel(r.phase)}
                     </option>
                   ))}
                 </optgroup>
@@ -667,25 +702,22 @@ export function WorkflowPage({
         <div role="status" className="mb-4 rounded-xl border border-border bg-card p-4 text-sm">
           {current?.nodes && plan.steps.length > 1 && (
             <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-              <span>Run · {current.phase}</span>
-              {Object.entries(current.nodes).map(([key, node]) => (
+              <span>Run · {phaseLabel(current.phase)}</span>
+              {plan.steps.map((_, index) => (
                 <button
-                  key={key}
-                  aria-pressed={Number(key) === i}
+                  key={index}
+                  disabled={!current.nodes?.[index]}
+                  aria-pressed={index === run.index}
                   className="rounded-lg border border-border px-2 py-1 aria-pressed:border-primary"
-                  onClick={() => setSelected(Number(key))}
+                  onClick={() => setSelected(index)}
                 >
-                  Step {Number(key) + 1} · {node.phase}
+                  Step {index + 1} · {stepStatus(index)}
                 </button>
               ))}
             </div>
           )}
           <span className="font-medium capitalize">
-            {run.phase === 'review'
-              ? 'Review needed'
-              : run.phase === 'manual'
-                ? 'Manual control'
-                : run.phase}
+            {harnessFor(snapshot, stepAgent(run.index)).name} · {stepStatus(run.index)}
           </span>{' '}
           · Round {run.round} of {plan.rounds} · Step {run.index + 1} of {plan.steps.length}
           {run.error && <span className="mt-2 block text-error">{run.error}</span>}
@@ -694,11 +726,11 @@ export function WorkflowPage({
               <span>
                 {Math.max(0, Math.floor((now - run.started) / 1000))}s ·{' '}
                 {liveSession?.status === 'needs-attention'
-                  ? 'Approval needed in agent'
+                  ? 'Needs your attention'
                   : liveSession?.activity.at(-1)?.tool || run.activity || 'Waiting for agent'}
               </span>
             )}
-            {run.phase === 'running' && (
+            {run.phase === 'running' && !plan.steps[run.index]?.interactive && (
               <span>
                 Background sessions may be hidden in the agent’s session picker. Take over here for
                 approvals.
@@ -714,12 +746,11 @@ export function WorkflowPage({
                 Copy ID · {run.session.slice(0, 8)}
               </Button>
             )}
-            {stepRunning && run.phase === 'manual' && (
+            {run.phase === 'manual' && (
               <span>
                 {run.session
-                  ? 'Waiting for a final reply.'
-                  : 'Waiting for the agent to report its session ID. Check observer setup and trust in Terminal.'}{' '}
-                Stop detaches Buddy and leaves Terminal open.
+                  ? 'Buddy continues after the final reply. Stopping the workflow leaves the session running.'
+                  : 'Waiting for the session ID. If Terminal asks you to trust the project or hooks, review that prompt.'}
               </span>
             )}
             {run.phase === 'running' && run.session && (
@@ -741,7 +772,7 @@ export function WorkflowPage({
                     disabled={busy || !!(liveSession && active(liveSession))}
                     onClick={() => void action('restartReview')}
                   >
-                    Restart review in a new Terminal session
+                    Restart review in a new session
                   </Button>
                 )}
                 {run.recovery && run.session ? (
@@ -783,6 +814,9 @@ export function WorkflowPage({
               </>
             )}
           </div>
+          {stepRunning && liveSession && (
+            <SessionRequests session={liveSession} snapshot={snapshot} />
+          )}
           {linking && (
             <div className="mt-3 space-y-2">
               <label className="block">
@@ -1128,13 +1162,24 @@ export function WorkflowPage({
               <label className="block leading-5">
                 <input
                   type="checkbox"
-                  aria-label={'Open in Terminal for step ' + (i + 1)}
+                  aria-label={'Interactive session for step ' + (i + 1)}
                   checked={!!step.interactive}
                   onChange={(e) => update(i, { interactive: e.target.checked })}
                 />{' '}
-                Open in Terminal for approvals
+                Interactive session
                 {!observerReady(stepAgent(i)) ? ' (install observer first)' : ''}
-                {!step.interactive && (
+                {step.interactive ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {!selectedAgent.controls
+                      ? 'Enable replies for ' +
+                        selectedAgent.name +
+                        ' in Integrations to answer supported requests in Buddy.'
+                      : selectedAgent.id === 'codex' &&
+                          selectedAgent.controlsConnection !== 'connected'
+                        ? 'Codex is disconnected. Check Integrations or use Terminal for requests Buddy cannot show.'
+                        : 'Answer supported questions and approvals in Buddy. Handoffs are automatic.'}
+                  </span>
+                ) : (
                   <span className="block text-xs text-muted-foreground">
                     Background sessions may be hidden in the agent’s picker and cannot prompt you
                     for permissions.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { realpathSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadSource } from './load-source.mjs'
@@ -352,4 +352,116 @@ test('permissions respect native choices, full patches, turn scope and unsupport
     null,
   )
   assert.equal(codexRequest(1, 'mcpServer/elicitation/request', params), null)
+})
+
+test('daemon workflows link exact Codex turns, answer approvals and send final replies to OpenCode', async (t) => {
+  const { server, bridge, store, directory } = await fixture(t)
+  server.enableWorkflow()
+  const { Workflows } = await loadSource('src/main/workflows.ts')
+  const root = realpathSync(directory)
+  const opened = []
+  const watches = new Map()
+  const runner = new Workflows({
+    memory: { call: async () => [{ id: 'project', root }] },
+    get: (id) => store.get(id),
+    nativeTurn: (agent) => (agent === 'codex' ? bridge.workflow.bind(bridge) : undefined),
+    watch: (key, receive) => {
+      watches.set(key, receive)
+      return () => watches.delete(key)
+    },
+    open: async (turn) => {
+      opened.push(turn)
+      watches.get('opencode:' + turn.session)(root, null, 'BUDDY_REVIEW: APPROVED')
+    },
+  })
+  t.after(() => runner.stop())
+  const state = runner.start({
+    projectId: 'project',
+    rounds: 1,
+    recall: false,
+    steps: [
+      { target: 'new:codex', interactive: true, prompt: 'Implement', save: false },
+      { target: 'new:opencode', interactive: true, prompt: 'Review', save: false, after: [0] },
+      { target: 'step:0', interactive: true, prompt: 'Finish', save: false, after: [1] },
+    ],
+  })
+  await until(() => state.sessions[0] || state.error)
+  assert.equal(state.error, undefined)
+  const threadId = state.sessions[0]
+  let previous
+  for (const index of [0, 2]) {
+    await until(
+      () => server.calls.filter((c) => c.method === 'turn/start').length === (index ? 2 : 1),
+    )
+    await until(
+      () =>
+        store.get('codex:' + threadId)?.turnId &&
+        store.get('codex:' + threadId).turnId !== previous,
+    )
+    const turnId = store.get('codex:' + threadId).turnId
+    previous = turnId
+    const send = (method, data) =>
+      server.broadcast(threadId, { method, params: { threadId, turnId, ...data } })
+    if (index === 0) {
+      server.ask(506, undefined, { threadId, turnId })
+      await until(() => bridge.snapshot().length === 1)
+      await bridge.respond(bridge.snapshot()[0].id, { decision: 'allow' })
+      await until(() => server.decisions.length === 1)
+    } else {
+      server.ask('workflow-question', 'item/tool/requestUserInput', {
+        threadId,
+        turnId,
+        questions: [{ id: 'choice', question: 'Which target?', isOther: true }],
+      })
+      await until(() => bridge.snapshot().length === 1)
+      await bridge.respond(bridge.snapshot()[0].id, { answers: [['Local']] })
+      await until(() => server.decisions.length === 2)
+      assert.deepEqual(server.decisions[1].result, { answers: { choice: { answers: ['Local'] } } })
+    }
+    send('item/completed', {
+      item: { type: 'agentMessage', id: 'draft', text: 'progress', phase: 'commentary' },
+    })
+    send('item/completed', {
+      item: { type: 'agentMessage', id: 'msg', text: 'Final ' + index, phase: 'final_answer' },
+    })
+    send('item/completed', {
+      turnId: 'foreign',
+      item: { type: 'agentMessage', id: 'other', text: 'wrong' },
+    })
+    send('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    await until(() => state.results.some((r) => r.index === index) || state.error)
+    assert.equal(state.error, undefined)
+  }
+  await until(() => state.phase === 'complete')
+  assert.deepEqual(
+    state.results.map((r) => r.reply),
+    ['Final 0', 'BUDDY_REVIEW: APPROVED', 'Final 2'],
+  )
+  assert.equal(opened.length, 1)
+  assert.match(opened[0].prompt, /Final 0/)
+  assert.equal(state.sessions[2], threadId)
+  assert.equal(server.calls.filter((c) => c.method === 'thread/start').length, 1)
+})
+
+test('Codex checks ownership after connecting and never replays a turn on disconnect', async (t) => {
+  const { server, bridge, directory } = await fixture(t)
+  server.enableWorkflow()
+  const turn = {
+    agent: 'codex',
+    cwd: realpathSync(directory),
+    prompt: 'Implement',
+    signal: AbortSignal.timeout(5000),
+  }
+  await assert.rejects(
+    bridge.workflow(turn, () => {
+      throw Error('Session scope changed')
+    }),
+    /scope changed/,
+  )
+  assert.equal(server.calls.filter((c) => c.method === 'turn/start').length, 0)
+  const reply = bridge.workflow(turn, () => {})
+  await until(() => server.calls.some((c) => c.method === 'turn/start'))
+  server.disconnectBuddy()
+  await assert.rejects(reply, /disconnected/)
+  assert.equal(server.calls.filter((c) => c.method === 'turn/start').length, 1)
 })

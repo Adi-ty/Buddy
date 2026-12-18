@@ -59,7 +59,12 @@ export class TitleStorage {
       if (!source.titles.has(id)) {
         // The installed OpenCode schema is checked by prepare; an unsupported
         // schema fails quietly. Never select messages, prompts or tool output.
-        const row = source.db.prepare('SELECT title FROM session WHERE id = ?').get(id)
+        const v2 = source.db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_v2'")
+          .get()
+        const row =
+          (v2 && source.db.prepare('SELECT title FROM session_v2 WHERE id = ?').get(id)) ??
+          source.db.prepare('SELECT title FROM session WHERE id = ?').get(id)
         if (source.titles.size >= 2000) source.titles.clear()
         source.titles.set(id, displayTitle(row?.title))
       }

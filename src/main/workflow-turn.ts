@@ -43,6 +43,9 @@ export interface Dependencies {
   save?: (state: WorkflowState) => void
   claim?: (id: string) => void
   open?: (turn: Turn, fresh: boolean) => Promise<void>
+  nativeTurn?: (
+    agent: HarnessId,
+  ) => ((turn: Turn, verify: (session: string) => void) => Promise<string>) | undefined
   onLaunch?: (
     attempt: string,
     receive: (agent: HarnessId, cwd: string | null, id: string) => void,
@@ -231,7 +234,7 @@ export class WorkflowTurn {
         abort = () => reject(new Error('Stopped'))
         signal.addEventListener('abort', abort, { once: true })
         timer = setTimeout(
-          () => reject(new WorkflowError('timeout', 'Timed out waiting for a manual handoff.')),
+          () => reject(new WorkflowError('timeout', 'Timed out waiting for the session reply.')),
           minutes * 60000,
         )
         const subscribe = (key: string) =>
@@ -482,7 +485,8 @@ export class WorkflowTurn {
     if (target.session)
       checkSession(this.deps.get(target.agent + ':' + target.session), target.cwd, observe)
     const fresh = !target.session
-    const identity = interactive && fresh ? terminalIdentity(target.agent) : undefined
+    const native = interactive && !takeover ? this.deps.nativeTurn?.(target.agent) : undefined
+    const identity = !native && interactive && fresh ? terminalIdentity(target.agent) : undefined
     if (identity?.session) {
       // Reserve a watch key. Only a successfully launched session can be resumed.
       target.session = state.session = identity.session
@@ -511,6 +515,17 @@ export class WorkflowTurn {
     let reply: string
     if (mode === 'accept') {
       reply = manual!.trim()
+    } else if (native) {
+      state.phase = 'manual'
+      this.event('Connecting to ' + target.agent)
+      reply = await native(turn, (id) => {
+        signal.throwIfAborted()
+        if (realpathSync(target.cwd) !== target.cwd)
+          throw Error('Project scope changed. Start a new run.')
+        checkSession(this.deps.get(target.agent + ':' + id), target.cwd)
+        state.recovery = 'interactive'
+        if (turn.session) this.event('Resuming ' + target.agent + ' ' + id)
+      })
     } else if (observe || interactive || takeover) {
       state.recovery = observe ? 'watch' : takeover ? 'takeover' : 'interactive'
       state.phase = 'manual'
@@ -518,7 +533,7 @@ export class WorkflowTurn {
         observe
           ? 'Watching session completion'
           : target.session
-            ? 'Continue in Terminal · ' + target.session
+            ? 'Watching Terminal session · ' + target.session
             : 'Waiting for the new Terminal session to connect',
       )
       let launched = false
@@ -579,12 +594,17 @@ export class WorkflowTurn {
     }
     if (
       /^BUDDY_BLOCKED\b|^I (?:couldn.t|cannot|can.t|was unable to) (?:make|write|implement|complete|access|run|edit)/i.test(
-        reply,
+        reply.trimStart(),
       )
     ) {
+      const reason = reply
+        .trimStart()
+        .replace(/^BUDDY_BLOCKED\b[\s:–—-]*/i, '')
+        .split(/[\r\n]/, 1)[0]
+        ?.slice(0, 400)
       throw new WorkflowError(
         'manual',
-        'Task blocked. Continue in Terminal or provide a completed handoff.',
+        reason ? 'Task blocked. ' + reason : 'Task blocked. Check the session for details.',
       )
     }
     const note = step.save ? selectedNote(reply) : null

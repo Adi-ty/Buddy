@@ -893,14 +893,13 @@ async function verify() {
       'approval reaches shared snapshot',
     )
     await expand(overlay)
-    await openOverlayRow(overlay, `${harness.id}:${sessionId}`)
     await until(
       () =>
         js(
           overlay,
           'document.querySelector(".request-details")?.textContent.includes("echo smoke fixture")',
         ),
-      'full command inside companion card',
+      'full command inside companion card without selecting a row',
     )
     assert.equal(
       overlay.isFocusable(),
@@ -1456,14 +1455,13 @@ async function verify() {
       'installed V2 plugin form reaches Buddy',
     )
     await expand(overlay)
-    await openOverlayRow(overlay, 'opencode:family-root')
     await until(
       () =>
         js(
           overlay,
           `document.querySelector('.request-context p')?.textContent === ${JSON.stringify(familyInfos.get(owner).title)}`,
         ),
-      'opening a family shows its question owner',
+      'expanding the companion shows the pending question owner without selecting a row',
     )
     assert.equal(
       await js(

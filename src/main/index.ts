@@ -754,6 +754,10 @@ if (!app.requestSingleInstanceLock()) {
           worktreeRoot: join(app.getPath('userData'), 'worktrees'),
           get: workflowSession,
           copy: (id) => clipboard.writeText(id),
+          nativeTurn: (agent) =>
+            agent === 'codex' && codexServer?.state().controlsConnection === 'connected'
+              ? codexServer.workflow.bind(codexServer)
+              : undefined,
           onLaunch: (attempt, receive) => {
             if (!bridge) throw new WorkflowError('manual', 'Tracking unavailable.')
             return bridge.onLaunch(attempt, (event) =>

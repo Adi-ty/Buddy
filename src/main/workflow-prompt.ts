@@ -37,7 +37,8 @@ export function workflowPrompt({
     step.retries && !step.repeat && !fixing
       ? 'Begin your response with exactly BUDDY_REVIEW: APPROVED if no actionable issues remain or BUDDY_REVIEW: FINDINGS if changes are needed. Put the explanation on the following lines.'
       : '',
-    'If blocked or awaiting input, begin with BUDDY_BLOCKED and explain why. Otherwise summarize changes, files, checks and remaining work.',
+    'When you need user input, use the agent’s structured question tool if available. If required work still cannot proceed or input is still needed, begin with BUDDY_BLOCKED and explain why.',
+    'When the work is complete, lead with the result or requested verdict. Summarize changes, files, checks and remaining work. Report unavailable optional checks as limitations so review can proceed. Never claim an unrun check passed.',
     step.save ? memoryInstruction : '',
     projectId ? 'If using Buddy MCP, the current memory projectId is ' + projectId + '.' : '',
     handoff || notes.length
