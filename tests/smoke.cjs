@@ -893,14 +893,13 @@ async function verify() {
       'approval reaches shared snapshot',
     )
     await expand(overlay)
-    await openOverlayRow(overlay, `${harness.id}:${sessionId}`)
     await until(
       () =>
         js(
           overlay,
           'document.querySelector(".request-details")?.textContent.includes("echo smoke fixture")',
         ),
-      'full command inside companion card',
+      'full command inside companion card without selecting a row',
     )
     assert.equal(
       overlay.isFocusable(),
@@ -1456,14 +1455,13 @@ async function verify() {
       'installed V2 plugin form reaches Buddy',
     )
     await expand(overlay)
-    await openOverlayRow(overlay, 'opencode:family-root')
     await until(
       () =>
         js(
           overlay,
           `document.querySelector('.request-context p')?.textContent === ${JSON.stringify(familyInfos.get(owner).title)}`,
         ),
-      'opening a family shows its question owner',
+      'expanding the companion shows the pending question owner without selecting a row',
     )
     assert.equal(
       await js(
@@ -1573,6 +1571,18 @@ async function verify() {
     })
   await until(async () => !(await snapshot(dashboard)).overlay.visible, 'family fixture closed')
   await js(dashboard, 'window.buddy.removeIntegration("opencode")')
+  await require('./memory-smoke.cjs')({
+    dashboard,
+    profile,
+    artifacts,
+    dialog,
+    clipboard,
+    nativeTheme,
+    js,
+    click,
+    clickSelector,
+    until,
+  })
   assert.deepEqual(errors, [])
   console.log(
     'PASS: Telegram settings, authorization and mocked answer round trip; native companion titles; yellow/green/red boundaries; completion; approvals and questions; parent and nested subagent navigation and native V2 form replies; exact replies and attention clearing; dashboard navigation, filters, grouping, pagination, details, setup/removal, placement; dark/light rendering; empty-companion hiding',

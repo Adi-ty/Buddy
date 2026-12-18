@@ -40,8 +40,14 @@ export class IntegrationManager {
   target(harness: HarnessId): string {
     return ADAPTERS[harness].target({ profile: this.profile, development: this.development })
   }
+  async workflowCli(harness: HarnessId) {
+    const cli = this.detected.get(harness)
+    if (!cli) throw new Error('Refresh Integrations to locate the selected CLI.')
+    const { env } = await this.discovery.environment()
+    return { path: cli.path, env: cliEnvironment(env, ADAPTERS[harness].cli.extraPaths) }
+  }
   private command(harness: HarnessId): string {
-    return `ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(join(this.profile, 'integrations/reporter.mjs'))} ${quote(harness)} ${quote(join(this.profile, 'bridge.json'))} >/dev/null 2>&1 || :`
+    return `ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(join(this.profile, 'integrations/reporter.mjs'))} ${quote(harness)} ${quote(join(this.profile, 'bridge.json'))} 2>/dev/null || :`
   }
   private isOurs(handler: unknown, harness: HarnessId): boolean {
     return (
@@ -130,7 +136,22 @@ export class IntegrationManager {
             Array.isArray(group.hooks) &&
             group.hooks.some((handler) => this.isOurs(handler, harness)),
         )
-      if (this.events(harness).every((event) => hasObserver(hooks[event]))) return 'installed'
+      if (this.events(harness).every((event) => hasObserver(hooks[event]))) {
+        const prompt = hooks.UserPromptSubmit
+        if (
+          Array.isArray(prompt) &&
+          prompt.some((group) =>
+            group.hooks.some(
+              (handler: unknown) =>
+                this.isOurs(handler, harness) &&
+                object(handler) &&
+                String(handler.command).includes('>/dev/null 2>&1'),
+            ),
+          )
+        )
+          return 'incomplete'
+        return 'installed'
+      }
       return Object.values(hooks).some(hasObserver) ? 'incomplete' : 'not-installed'
     } catch (error) {
       this.configurationErrors.set(
@@ -304,7 +325,10 @@ export class IntegrationManager {
     const integrationDirectory = join(this.profile, 'integrations')
     mkdirSync(integrationDirectory, { recursive: true, mode: 0o700 })
     const reporter = readFileSync(join(this.bundled, 'reporter.mjs'), 'utf8')
-    const assets: Record<string, string> = { 'reporter.mjs': reporter }
+    const assets: Record<string, string> = {
+      'reporter.mjs': reporter,
+      'memory-capture.mjs': readFileSync(join(this.bundled, 'memory-capture.mjs'), 'utf8'),
+    }
     for (const name of [
       'control-client.mjs',
       'control-hook.mjs',

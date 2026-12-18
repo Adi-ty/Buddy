@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup as render } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
+const renderToStaticMarkup = (node) => render(createElement(MemoryRouter, null, node))
 import { loadSource } from './load-source.mjs'
 const {
   IntegrationsPage,

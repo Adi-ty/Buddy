@@ -791,6 +791,8 @@ test(
     const path = join(directory, 'opencode.db')
     const db = new DatabaseSync(path)
     db.exec('PRAGMA journal_mode=WAL; CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)')
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT)')
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?)').run('ses_new', 'New session')
     db.prepare('INSERT INTO session VALUES (?, ?)').run('ses_observed', 'Fix login')
     db.prepare('INSERT INTO session VALUES (?, ?)').run('ses_history', 'Private unrelated history')
     const reader = new TitleStorage()
@@ -808,6 +810,7 @@ test(
         title: 'Old plugin title',
       }),
     )
+    assert.equal(reader.opencode(path, 'ses_new'), 'New session')
     assert.equal(store.snapshot().sessions[0].name, 'Fix login')
     assert.equal(store.snapshot().history.length, 0)
     db.prepare('UPDATE session SET title = ? WHERE id = ?').run('Improve login', 'ses_observed')

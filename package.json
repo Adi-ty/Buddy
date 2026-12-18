@@ -1,6 +1,6 @@
 {
   "name": "buddy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "A quiet macOS companion for coding-agent sessions",
   "author": "Aditya Singh",
@@ -19,22 +19,27 @@
     "package:mac": "npm run build && electron-builder --mac --dir",
     "dist:mac": "npm run build && electron-builder --mac dmg zip",
     "test": "node --test tests/*.test.mjs",
+    "test:memory-model": "node tests/run-memory-eval.mjs",
     "test:smoke": "npm run build && node tests/run-smoke.mjs"
   },
   "dependencies": {
     "@dicebear/core": "10.7.0",
     "@dicebear/styles": "10.6.0",
+    "@huggingface/tokenizers": "0.2.0",
     "@radix-ui/react-slot": "1.2.4",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "0.562.0",
+    "onnxruntime-node": "1.21.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-router-dom": "7.14.1",
+    "sqlite-vec": "0.1.9",
     "tailwind-merge": "3.5.0",
     "ws": "8.22.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@tailwindcss/vite": "4.2.2",
     "@types/node": "24.10.1",
     "@types/react": "19.2.2",

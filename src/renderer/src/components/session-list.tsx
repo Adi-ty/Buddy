@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { harnessFor } from '@/lib/harness'
 import { useEffect, useState, useRef } from 'react'
 import type { BuddySnapshot, SessionRecord } from '@shared/contracts'
@@ -525,6 +526,13 @@ export function SessionList({
               >
                 Copy ID
               </Button>
+              {selected.cwd && !selected.parentId && (
+                <Button size="sm" variant="outline" asChild>
+                  <Link to="/workflows" state={{ source: selected.id }}>
+                    Start workflow
+                  </Link>
+                </Button>
+              )}
             </div>
             <Notice message={notice} className="mt-3" />
             <p className="mt-2 text-xs">

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BuddySnapshot } from '@shared/contracts'
+import { MemorySearchControls } from './memory-search-controls'
+import { Link } from 'react-router-dom'
 import { PageHeading } from './ui/page-heading'
 import { Notice } from './ui/notice'
 import { useNotice } from '@/lib/use-notice'
@@ -59,6 +61,16 @@ export function SettingsPage({ snapshot }: { snapshot: BuddySnapshot }) {
           />
         </label>
         <Notice message={notice} />
+      </section>
+      <section className="mt-5 rounded-2xl border border-border bg-card p-5">
+        <h2 className="mb-2 text-sm font-medium">Local memory</h2>
+        <p className="mb-5 text-xs leading-5 text-muted-foreground">
+          Keyword search and workflow handoffs work without a model.{' '}
+          <Link className="underline" to="/memory">
+            Manage agent notes by project
+          </Link>
+        </p>
+        <MemorySearchControls />
       </section>
     </>
   )

@@ -4,6 +4,9 @@ import { textField, type Observation } from './events'
 import { codexRequest, isObject, isRpcId, type CodexRequest } from './codex-request'
 import { CodexRpcClient, codexSocketPath } from './codex-rpc'
 import { validateResponse } from './request-response'
+import { CodexWorkflow } from '../workflow-codex'
+import { validSession } from '../../shared/workflows'
+import type { Turn } from '../workflow-cli'
 import { runTask } from '../tasks'
 
 interface Thread {
@@ -25,6 +28,42 @@ const requestKey = (thread: string, id: unknown) => JSON.stringify([thread, id])
 const itemKey = (thread: string, id: string) => JSON.stringify([thread, id])
 
 export class CodexAppServer {
+  private readonly workflows = new Map<string, CodexWorkflow>()
+  async workflow(turn: Turn, verify: (session: string) => void) {
+    const client = this.client
+    if (turn.agent !== 'codex') throw Error('Expected a Codex session.')
+    turn.signal.throwIfAborted()
+    if (!client?.connected || this.connection !== 'connected') throw Error('Codex is disconnected.')
+    const config = { 'features.default_mode_request_user_input': true }
+    const response = turn.session
+      ? await client.call('thread/resume', { threadId: turn.session, excludeTurns: true, config })
+      : await client.call('thread/start', { cwd: turn.cwd, model: turn.model, config })
+    turn.signal.throwIfAborted()
+    const thread = response.thread
+    if (
+      client !== this.client ||
+      !isObject(thread) ||
+      !validSession('codex', thread.id) ||
+      (turn.session && thread.id !== turn.session) ||
+      thread.cwd !== turn.cwd ||
+      thread.parentThreadId ||
+      !isObject(thread.status) ||
+      thread.status.type !== 'idle' ||
+      this.workflows.has(thread.id)
+    )
+      throw Error('Codex session unavailable, busy or outside this project.')
+    const id = thread.id
+    verify(id)
+    turn.onSession?.(id)
+    this.metadata(thread, true)
+    const workflow = new CodexWorkflow()
+    this.workflows.set(id, workflow)
+    try {
+      return await workflow.run(client, id, turn)
+    } finally {
+      this.workflows.delete(id)
+    }
+  }
   private enabled = false
   private generation = 0
   private client: CodexRpcClient | null = null
@@ -149,6 +188,7 @@ export class CodexAppServer {
     client?.close()
     this.polling = false
     for (const key of this.pending.keys()) this.retire(key, false)
+    for (const workflow of this.workflows.values()) workflow.disconnect()
     this.threads.clear()
     this.subscribing.clear()
     this.retryThreads.clear()
@@ -234,7 +274,7 @@ export class CodexAppServer {
           )
       }
       for (const [id, thread] of this.threads)
-        if (!loaded.has(id)) {
+        if (!loaded.has(id) && !this.workflows.has(id)) {
           this.retireThread(id)
           this.observe(thread, 'AppServerDetached', 'unknown', 'close')
           this.threads.delete(id)
@@ -247,9 +287,9 @@ export class CodexAppServer {
       }
     }
   }
-  private metadata(value: Record<string, unknown>): void {
+  private metadata(value: Record<string, unknown>, owned = false): void {
     const id = textField(value.id, 128)
-    if (!id || (!this.subscribing.has(id) && !this.threads.has(id))) return
+    if (!id || (!owned && !this.subscribing.has(id) && !this.threads.has(id))) return
     const previous = this.threads.get(id)
     const thread: Thread = {
       id,
@@ -326,6 +366,7 @@ export class CodexAppServer {
     const id = textField(params.threadId, 128)
     if (!id || !this.threads.has(id)) return
     const thread = this.threads.get(id)!
+    this.workflows.get(id)?.receive(method, params)
     ++thread.revision
     if (isRpcId(message.id)) {
       const key = requestKey(id, message.id)
@@ -374,7 +415,10 @@ export class CodexAppServer {
       this.observe(thread, 'UserPromptSubmit', 'working')
     } else if (method === 'turn/completed' && isObject(params.turn)) {
       if (!['completed', 'failed', 'interrupted'].includes(String(params.turn.status))) return
-      if (thread.turnId && thread.turnId !== params.turn.id) return
+      const turnId = textField(params.turn.id, 128)
+      if (thread.turnId && thread.turnId !== turnId) return
+      // Buddy can attach after turn/started. Keep the ID for a delayed Stop hook.
+      thread.turnId = turnId
       this.retireThread(id)
       thread.status =
         params.turn.status === 'failed'

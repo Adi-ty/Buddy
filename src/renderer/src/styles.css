@@ -496,3 +496,30 @@
     padding-left: 24px;
   }
 }
+
+.workflow-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 284px;
+  min-height: min(620px, 70vh);
+}
+.workflow-inspector {
+  max-height: max(620px, 74vh);
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+}
+.workflow-canvas {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--muted-foreground) 22%, transparent) 0.85px,
+    transparent 1px
+  );
+  background-size: 18px 18px;
+}
+@media (max-width: 1100px) {
+  .workflow-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workflow-inspector {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}

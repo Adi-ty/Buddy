@@ -1,7 +1,7 @@
 import { harnessFor } from '@/lib/harness'
-import { Component, useEffect, useState, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemoryRouter, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
-import { ArrowRight, History, Layers3, Plug, Settings } from 'lucide-react'
+import { ArrowRight, Workflow, BookOpen, History, Layers3, Plug, Settings } from 'lucide-react'
 import type { BuddySnapshot } from '@shared/contracts'
 import { SessionAvatar } from '@/components/session-avatar'
 import { SessionList } from '@/components/session-list'
@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { OverlayView } from '@/components/overlay-view'
 import { PageHeading } from '@/components/ui/page-heading'
+import { WorkflowPage, type WorkflowView } from '@/components/workflow-page'
+import { MemoryPage } from '@/components/memory-page'
 import { SettingsPage } from '@/components/settings-page'
 import { TrackingNotice } from '@/components/tracking-notice'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -21,6 +23,8 @@ import buddyLogo from '../../../resources/buddy-brand.png'
 const navigation = [
   { path: '/sessions', label: 'Sessions', icon: Layers3 },
   { path: '/history', label: 'History', icon: History },
+  { path: '/workflows', label: 'Workflows', icon: Workflow },
+  { path: '/memory', label: 'Memory', icon: BookOpen },
   { path: '/integrations', label: 'Integrations', icon: Plug },
   { path: '/settings', label: 'Settings', icon: Settings },
 ] as const
@@ -61,6 +65,7 @@ export function App() {
 }
 
 function Dashboard() {
+  const workflowView = useRef<WorkflowView | null>(null)
   const { snapshot, failed } = useBuddySnapshot()
   const navigate = useNavigate()
 
@@ -140,6 +145,11 @@ function Dashboard() {
           <Routes>
             <Route path="/sessions" element={<SessionsPage snapshot={snapshot} />} />
             <Route path="/history" element={<HistoryPage snapshot={snapshot} />} />
+            <Route
+              path="/workflows"
+              element={<WorkflowPage snapshot={snapshot} view={workflowView} />}
+            />
+            <Route path="/memory" element={<MemoryPage />} />
             <Route path="/integrations" element={<IntegrationsPage snapshot={snapshot} />} />
             <Route path="/settings" element={<SettingsPage snapshot={snapshot} />} />
             <Route path="*" element={<Navigate to="/sessions" replace />} />

@@ -249,7 +249,7 @@ export class SessionStore {
     }
   }
 
-  apply(event: Observation, receivedAt = Date.now()): boolean {
+  apply(event: Observation, receivedAt = Date.now()): boolean | 'reply-only' {
     if (this.message) {
       this.droppedObservations++
       return false
@@ -257,15 +257,36 @@ export class SessionStore {
     const id = key(event.harness, event.sessionId)
     const existing = this.records.get(id)
     const identity = this.identities.get(id)
+    if (existing?.seen.includes(event.id)) return false
     if (
-      existing?.seen.includes(event.id) ||
-      (existing &&
-        event.at <
-          (event.action === 'metadata'
-            ? existing.lastEventAt
-            : (existing.lastStateAt ?? existing.lastEventAt)))
-    )
-      return false
+      existing &&
+      event.at <
+        (event.action === 'metadata'
+          ? existing.lastEventAt
+          : (existing.lastStateAt ?? existing.lastEventAt))
+    ) {
+      // Native Codex completion can overtake its Stop hook in transit. Only
+      // deduplicate the reply here. Never move the session timeline backwards.
+      if (
+        event.harness !== 'codex' ||
+        event.source !== 'hooks' ||
+        event.event !== 'Stop' ||
+        event.status !== 'completed' ||
+        existing.source !== 'app-server' ||
+        existing.status !== 'completed' ||
+        existing.turnActive ||
+        existing.parentId ||
+        event.parentId ||
+        !event.turnId ||
+        event.turnId !== existing.turnId ||
+        event.at < (existing.turnStartedAt ?? 0) ||
+        (event.cwd && existing.cwd && event.cwd !== existing.cwd)
+      )
+        return false
+      existing.seen = [...existing.seen.slice(-127), event.id]
+      this.scheduleFlush()
+      return 'reply-only'
+    }
     if (
       existing?.turnId &&
       event.turnId &&
@@ -333,9 +354,11 @@ export class SessionStore {
       event.event === 'SubagentStart' ||
       (event.status === 'working' &&
         !['working', 'needs-attention'].includes(existing?.status ?? 'unknown'))
-    )
+    ) {
       record.turnStartedAt = event.at
-    if (event.turnId) record.turnId = event.turnId
+      record.turnStartEventId = event.id
+    }
+    if (event.turnId || event.event === 'UserPromptSubmit') record.turnId = event.turnId
     if (event.turnActive !== undefined) record.turnActive = event.turnActive
     else if (event.status === 'error') record.turnActive = undefined
     else if (event.status === 'working') record.turnActive = true
@@ -627,6 +650,7 @@ function validRecord(r: StoredSession): boolean {
     (r.nameSource === undefined || ['harness', 'fallback'].includes(r.nameSource)) &&
     (r.statusChangedAt === undefined ||
       (Number.isFinite(r.statusChangedAt) && r.statusChangedAt >= 0)) &&
+    (r.turnStartEventId === undefined || textField(r.turnStartEventId) !== null) &&
     (r.turnStartedAt === undefined || (Number.isFinite(r.turnStartedAt) && r.turnStartedAt >= 0)) &&
     (r.turnActive === undefined || typeof r.turnActive === 'boolean') &&
     (r.lastStateAt === undefined ||

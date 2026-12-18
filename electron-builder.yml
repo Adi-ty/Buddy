@@ -9,6 +9,8 @@ files:
   - out/renderer/**/*
   - package.json
   - '!docs/**'
+  - '!node_modules/onnxruntime-node/bin/**/linux/**'
+  - '!node_modules/onnxruntime-node/bin/**/win32/**'
 extraResources:
   - from: integrations
     to: integrations
@@ -19,6 +21,9 @@ extraResources:
   - from: resources/buddyTrayTemplate@2x.png
     to: buddyTrayTemplate@2x.png
 asar: true
+asarUnpack:
+  - node_modules/sqlite-vec-*/**/*
+  - node_modules/onnxruntime-node/**/*
 mac:
   icon: resources/buddy-app.icns
   extendInfo:

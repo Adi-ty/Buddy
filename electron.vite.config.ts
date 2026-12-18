@@ -7,7 +7,18 @@ export default defineConfig({
   main: {
     build: {
       // Bundle the local avatar generator, including its JSON style definition.
-      externalizeDeps: { exclude: ['@dicebear/core', '@dicebear/styles'] },
+      externalizeDeps: {
+        exclude: ['@dicebear/core', '@dicebear/styles', '@modelcontextprotocol/sdk'],
+      },
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          'memory-worker': resolve('src/main/memory/worker.ts'),
+          'memory-mcp': resolve('src/main/memory/mcp.ts'),
+          'memory-embedding': resolve('src/main/memory/embedding-worker.ts'),
+        },
+        output: { entryFileNames: '[name].js' },
+      },
     },
   },
   preload: {

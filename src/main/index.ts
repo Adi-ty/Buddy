@@ -34,6 +34,12 @@ import { normalizeObservation, type Observation } from './tracking/events'
 import { IntegrationManager, integrationAssets } from './tracking/integrations'
 import { TelegramService } from './telegram/service'
 import { TelegramStorage } from './telegram/storage'
+import { withPendingControls } from './tracking/pending'
+import { WorkflowRuns } from './workflow-runs'
+import { resolveWorkflowCli } from './workflow-turn'
+import { terminal } from './workflow-terminal'
+import { launchTurn, WorkflowError, type Turn } from './workflow-cli'
+import { MemoryService } from './memory/service'
 import { ProfileSettings } from './settings'
 import { SessionNotifications } from './notifications'
 import { performSessionAction } from './session-actions'
@@ -83,6 +89,7 @@ let integrations: IntegrationManager | null = null
 let settings: ProfileSettings | null = null
 let notifications: SessionNotifications | null = null
 let telegram: TelegramService | null = null
+let memory: MemoryService | null = null
 let lastDetection = 0
 let expiryTimer: ReturnType<typeof setInterval> | null = null
 let stopWake: (() => void) | null = null
@@ -356,35 +363,36 @@ function scheduleSessions(): void {
   }, 100)
 }
 
-function observeSession(event: Observation): void {
-  requests?.observeTool(event)
+function observeSession(event: Observation) {
   const before = store?.get(`${event.harness}:${event.sessionId}`) ?? null
-  if (store?.apply(event)) {
-    notifications?.observe(before, store.get(`${event.harness}:${event.sessionId}`))
-    telegram?.observe(before, store.get(`${event.harness}:${event.sessionId}`))
+  const applied = store?.apply(event)
+  if (applied === 'reply-only')
+    return before ? { ...before, completedNow: false, replyOnly: true } : (false as const)
+  if (applied && store) {
+    requests?.observeTool(event)
+    const record = store.get(`${event.harness}:${event.sessionId}`)
+    if (!record) return false as const
+    notifications?.observe(before, record)
+    telegram?.observe(before, record)
     scheduleSessions()
+    return {
+      ...record,
+      completedNow: before?.status !== 'completed' && record.status === 'completed',
+    }
   } else if (store?.message) scheduleSessions()
+  return false as const
+}
+
+function pendingControls() {
+  return [...(requests?.snapshot() ?? []), ...(codexServer?.snapshot() ?? [])]
 }
 
 function publishSessions(): void {
   if (!store) return
   const records = store.snapshot(false)
   requests?.reconcile(records.sessions)
-  const pending = [...(requests?.snapshot() ?? []), ...(codexServer?.snapshot() ?? [])]
-  const sessions = records.sessions.map((record) => {
-    const input = pending.filter((p) => p.sessionId === record.id)
-    return input.length
-      ? {
-          ...record,
-          status: 'needs-attention' as const,
-          statusChangedAt: Math.min(...input.map((p) => p.createdAt)),
-          attention: [
-            ...record.attention.filter((a) => !input.some((p) => p.id === a.id)),
-            ...input.map((p) => ({ id: p.id, kind: p.kind, tool: p.tool })),
-          ],
-        }
-      : record
-  })
+  const pending = pendingControls()
+  const sessions = records.sessions.map((record) => withPendingControls(record, pending))
   requestService.reconcile()
   telegram?.reconcile(sessions)
   notifications?.reconcileObserved(sessions)
@@ -731,6 +739,112 @@ if (!app.requestSingleInstanceLock()) {
           return operation(args[0])
         })
       }
+      let workflows: WorkflowRuns | undefined
+      function workflowSession(id: string) {
+        const record = store?.get(id)
+        return record ? withPendingControls(record, pendingControls()) : null
+      }
+      const workflowCli = (turn: Turn) =>
+        resolveWorkflowCli(turn, (agent) => integrations!.workflowCli(agent), workflowSession)
+      function registry() {
+        if (!memory || !integrations)
+          throw new Error('Project storage and integrations must be ready.')
+        return (workflows ??= new WorkflowRuns(join(app.getPath('userData'), 'workflows.sqlite'), {
+          memory,
+          worktreeRoot: join(app.getPath('userData'), 'worktrees'),
+          get: workflowSession,
+          copy: (id) => clipboard.writeText(id),
+          nativeTurn: (agent) =>
+            agent === 'codex' && codexServer?.state().controlsConnection === 'connected'
+              ? codexServer.workflow.bind(codexServer)
+              : undefined,
+          onLaunch: (attempt, receive) => {
+            if (!bridge) throw new WorkflowError('manual', 'Tracking unavailable.')
+            return bridge.onLaunch(attempt, (event) =>
+              receive(event.harness, event.cwd, event.sessionId),
+            )
+          },
+          watch: (id, receive) => {
+            if (!bridge)
+              throw new WorkflowError('manual', 'Tracking unavailable. Provide a manual handoff.')
+            return bridge.watch(id, (event, text) => receive(event.cwd, event.turnId, text))
+          },
+          open: async (turn, fresh) => terminal(turn, await workflowCli(turn), fresh),
+          turn: async (turn) => {
+            const cli = await workflowCli(turn)
+            if (!bridge) return launchTurn(turn, cli)
+            return bridge.background((attempt) =>
+              launchTurn(turn, { ...cli, env: { ...cli.env, BUDDY_WORKFLOW_ATTEMPT: attempt } }),
+            )
+          },
+        }))
+      }
+      app.on('before-quit', () => workflows?.stop())
+      ipcMain.handle(IPC.runs, (event) => {
+        trustedRequest(event, true)
+        return registry().list()
+      })
+      ipcMain.handle(IPC.workflow, async (event, operation, plan, options) => {
+        trustedRequest(event, true)
+        return registry().command(operation, plan, options)
+      })
+      ipcMain.handle(IPC.memory, async (event, ...args: unknown[]) => {
+        trustedRequest(event, true)
+        if (!memory) throw new Error('Memory is unavailable. Restart Buddy to reconnect.')
+        const [operation, value] = args
+        if (operation === 'projects' && args.length === 1) return memory.call('projects')
+        if (operation === 'globalAccess' && args.length === 1) return memory.call('globalAccess')
+        if (operation === 'searchStatus' && args.length === 1) return memory.searchStatus()
+        if (operation === 'addProject' && args.length <= 2) {
+          const result = await dialog.showOpenDialog(dashboard!, {
+            title: 'Choose a project',
+            defaultPath:
+              typeof value === 'string' ? (store?.get(value)?.cwd ?? undefined) : undefined,
+            properties: ['openDirectory'],
+          })
+          if (result.canceled || !result.filePaths[0]) return null
+          const project = await memory.call('addProject', result.filePaths[0])
+          await memory.refreshCapture()
+          return project
+        }
+        if (args.length !== 2) throw new Error('Invalid memory operation.')
+        switch (operation) {
+          case 'configureSearch':
+            return memory.configureSearch(value)
+          case 'search':
+            return memory.call('search', value)
+          case 'read':
+            return memory.call('read', value)
+          case 'save':
+            return memory.call('save', value)
+          case 'forget':
+            return memory.call('forget', value)
+          case 'configure':
+            await memory.call('configure', value)
+            await memory.refreshCapture()
+            return
+          case 'removeProject':
+            await memory.revoke(value)
+            await memory.call('removeProject', value)
+            await memory.refreshCapture()
+            return
+          case 'copyAgentConfig':
+            if (value !== 'all') throw new Error('Invalid memory scope.')
+            return memory.copyAgentConfig(
+              process.execPath,
+              join(mainDirectory, 'memory-mcp.js'),
+              (text) => {
+                clipboard.writeText(text)
+                if (clipboard.readText() !== text)
+                  throw new Error('Could not copy the MCP configuration. Try again.')
+              },
+            )
+          case 'revokeAgentAccess':
+            return memory.revoke(value)
+          default:
+            throw new Error('Invalid memory operation.')
+        }
+      })
       ipcMain.handle(IPC.respondToRequest, async (event, ...args: unknown[]) => {
         trustedRequest(event)
         if (args.length !== 2 || !requests || !snapshot.tracking.available)
@@ -763,6 +877,24 @@ if (!app.requestSingleInstanceLock()) {
       installTray()
       const profile = app.getPath('userData')
       settings = new ProfileSettings(join(profile, 'settings.json'))
+      try {
+        memory = new MemoryService(profile, new URL('./memory-worker.js', import.meta.url))
+        await memory.start()
+      } catch {
+        console.error('Project memory could not start; session tracking remains available.')
+        void memory?.dispose().catch(() => {})
+        memory = null
+      }
+      let memoryClosing = false
+      app.on('before-quit', (event) => {
+        if (!memory || memoryClosing) return
+        event.preventDefault()
+        memoryClosing = true
+        void memory
+          .dispose()
+          .catch(() => {})
+          .finally(() => app.quit())
+      })
       overlay.start()
       notifications = new SessionNotifications(
         () => settings?.desktopNotifications ?? true,
@@ -781,15 +913,19 @@ if (!app.requestSingleInstanceLock()) {
           (harness, id, cwd) => names?.lookup(harness, id, cwd) ?? null,
           { flushDelayMs: 200, onPersistenceError: () => scheduleSessions() },
         )
-        bridge = new ObservationBridge(profile, (event) => {
-          try {
-            observeSession(event)
-          } catch (error) {
-            console.error('Session persistence failed', error)
-            publishSessions()
-            throw error
-          }
-        })
+        bridge = new ObservationBridge(
+          profile,
+          (event) => {
+            try {
+              return observeSession(event)
+            } catch (error) {
+              console.error('Session persistence failed', error)
+              publishSessions()
+              throw error
+            }
+          },
+          (id) => workflows?.externalPrompt(id),
+        )
         await bridge.start()
         requests = new RequestBridge(
           profile,
@@ -840,7 +976,7 @@ if (!app.requestSingleInstanceLock()) {
         await requests.start()
         codexServer = new CodexAppServer({
           changed: scheduleSessions,
-          observed: observeSession,
+          observed: (event) => bridge?.ingest(event),
           resolved: (id, requestId, tool, turnId, allowed) =>
             store?.resolveControlAttention(id, requestId, tool, turnId, allowed),
         })

@@ -219,3 +219,28 @@ test('native Codex failed child turns retain their outcome without turning a wor
   })
   assert.equal(sessionFamilies(store.snapshot().sessions)[0].summary.status, 'needs-attention')
 })
+
+test('Codex retains the native completion ID when attaching mid-turn', (t) => {
+  const { store, receive } = fixture(t)
+  const at = Date.now()
+  t.mock.timers.tick(10)
+  receive('turn/completed', { turn: { id: 'attached', status: 'completed' } })
+  const completed = store.get('codex:thread')
+  assert.equal(completed.turnId, 'attached')
+  const stop = {
+    harness: 'codex',
+    sessionId: 'thread',
+    source: 'hooks',
+    event: 'Stop',
+    status: 'completed',
+    action: 'observe',
+    id: 'stop',
+    at,
+    turnId: 'attached',
+  }
+  assert.equal(store.apply(stop), 'reply-only')
+  assert.equal(store.apply(stop), false)
+  assert.deepEqual(store.get('codex:thread'), completed)
+  receive('turn/started', { turn: { id: 'next' } })
+  assert.equal(store.apply({ ...stop, id: 'late' }), false)
+})
