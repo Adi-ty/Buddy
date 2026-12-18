@@ -59,8 +59,8 @@ export function MemoryEntryView({
       <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-7">{value.body}</p>
       {!value.confirmed && (
         <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-          Already available to connected agents as an unconfirmed report. Review and save to keep
-          it.
+          Connected agents can read this suggestion through MCP. Review and save it to keep it and
+          allow automatic workflow recall.
         </p>
       )}
       <div className="flex flex-wrap gap-2">
@@ -252,6 +252,10 @@ export function MemoryPage() {
         })
         .then((result) => {
           if (request.current === id) {
+            if (offset > 0 && offset >= result.total) {
+              setOffset(Math.max(0, Math.ceil(result.total / 20) - 1) * 20)
+              return
+            }
             setResults(result)
             setSearching(false)
           }
@@ -269,10 +273,10 @@ export function MemoryPage() {
     }
   }, [projectId, query, offset, kind, showHistory, refresh])
   useEffect(() => {
-    if (!project?.capture || editing || detail) return
+    if (!projectId || editing || detail) return
     const timer = setInterval(() => setRefresh((v) => v + 1), 10000)
     return () => clearInterval(timer)
-  }, [project?.capture, editing, detail])
+  }, [projectId, editing, detail])
   async function action(operation: () => Promise<void>) {
     if (busy) return
     setBusy(true)
@@ -380,14 +384,14 @@ export function MemoryPage() {
             Give your next session a head start
           </h2>
           <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-muted-foreground">
-            Save decisions, conventions, and unfinished work in a project. Nothing is collected
-            until you enable capture.
+            Choose a project to save decisions, conventions and unfinished work. Automatic capture
+            starts off.
           </p>
           <Button className="mt-6" disabled={busy} onClick={() => void addProject()}>
             Choose a project <ArrowRight />
           </Button>
           <p className="mt-4 text-xs text-muted-foreground">
-            Stored on this Mac. No cloud processing.
+            Stored on this Mac. Keyword search works without a model.
           </p>
         </section>
       ) : (
@@ -558,7 +562,7 @@ export function MemoryPage() {
                       </span>
                       <span className="mt-2 block text-xs text-muted-foreground">
                         {labels[entry.kind]} ·{' '}
-                        {entry.confirmed ? 'Confirmed by you' : 'Assistant report'} ·{' '}
+                        {entry.confirmed ? 'Confirmed by you' : 'Unconfirmed'} ·{' '}
                         {date(entry.updatedAt)}
                         {entry.superseded ? ' · Superseded' : ''}
                       </span>
@@ -650,14 +654,14 @@ export function MemoryPage() {
           onConfirm={() => void confirmAction()}
         >
           {confirm === 'capture'
-            ? `Adds a reminder to Claude Code and Codex prompts in ${project?.name ?? 'this project'} and its subfolders. Only marked notes are saved locally. Notes may contain sensitive information. Install or update the observers in Integrations.`
+            ? `Adds a reminder to Claude Code and Codex prompts in ${project?.name ?? 'this project'} and its subfolders. Buddy saves marked notes locally. Agents with MCP access can read them before you confirm them. Install or update the observers in Integrations.`
             : confirm === 'project'
-              ? 'Deletes saved memories and sources, stops capture, and revokes agent access. Original agent conversations and external backups are unchanged.'
+              ? 'Deletes memories and sources for this project and stops capture. Saved workflow prompts and results, agent conversations and backups remain. Reconnect saved workflows to a project before running them again.'
               : confirm === 'global'
                 ? 'Disconnects the all-project MCP connection. Older project-only connections remain active until revoked separately.'
                 : confirm === 'revoke'
                   ? 'Disconnects the older project-only connection. All-project access is separate.'
-                  : 'Deletes this memory and its stored source. This cannot be undone.'}
+                  : 'Deletes this memory and its stored source. Workflow history and agent conversations keep their copies.'}
         </ConfirmDialog>
       )}
     </>

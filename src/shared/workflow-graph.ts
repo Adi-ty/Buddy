@@ -53,6 +53,11 @@ export function graphFor(steps: WorkflowStep[]) {
       issue ||= 'Choose an upstream loop destination for step ' + (i + 1) + '.'
       continue
     }
+    if (!step.repeat && steps[target]!.retries && !steps[target]!.repeat)
+      issue ||=
+        'Return findings to an implementation step instead of the review in step ' +
+        (target + 1) +
+        '.'
     const path = order.filter(
       (j) => (j === target || ancestors[j]!.has(target)) && (j === i || ancestors[i]!.has(j)),
     )

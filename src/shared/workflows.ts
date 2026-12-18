@@ -159,3 +159,65 @@ export interface RunOptions {
   reply?: string
   index?: number
 }
+
+export function workflowIssue(
+  plan: Workflow,
+  draft = false,
+): { message: string; index?: number } | undefined {
+  if (!plan || typeof plan.projectId !== 'string' || !plan.projectId.trim())
+    return { message: 'Choose a project.' }
+  if (plan.name !== undefined && (typeof plan.name !== 'string' || plan.name.length > 80))
+    return { message: 'Limit the workflow name to 80 characters.' }
+  if (
+    plan.minutes !== undefined &&
+    (!Number.isInteger(plan.minutes) || plan.minutes < 1 || plan.minutes > 240)
+  )
+    return { message: 'Set a timeout of 1–240 minutes.' }
+  if (
+    typeof plan.recall !== 'boolean' ||
+    !Array.isArray(plan.steps) ||
+    !plan.steps.length ||
+    plan.steps.length > 100 ||
+    !Number.isInteger(plan.rounds) ||
+    plan.rounds < 1 ||
+    plan.rounds > 10
+  )
+    return { message: 'Choose 1–100 steps and 1–10 rounds.' }
+  for (const [index, step] of plan.steps.entries()) {
+    const issue = (reason: string) => ({ index, message: 'Step ' + (index + 1) + ' ' + reason })
+    if (
+      !step ||
+      typeof step.target !== 'string' ||
+      step.target.length > 256 ||
+      (!draft && !step.target.trim())
+    )
+      return issue('needs a session.')
+    if (typeof step.prompt !== 'string' || step.prompt.includes('\0') || step.prompt.length > 8000)
+      return issue('needs a valid prompt of up to 8,000 characters.')
+    if (!draft && !step.observe && !step.prompt.trim()) return issue('needs a prompt.')
+    if (
+      step.model !== undefined &&
+      (typeof step.model !== 'string' ||
+        step.model.length > 128 ||
+        (step.model.trim() &&
+          !/^[a-zA-Z0-9][a-zA-Z0-9._:/@#-]*(?:\[1m\])?$/.test(step.model.trim())))
+    )
+      return issue('has an invalid model ID. Check the spelling or clear it to use the default.')
+    if (
+      (step.isolated !== undefined && typeof step.isolated !== 'boolean') ||
+      (step.role !== undefined &&
+        (typeof step.role !== 'string' || !Object.hasOwn(workflowRoles, step.role))) ||
+      (step.repeat !== undefined && typeof step.repeat !== 'boolean') ||
+      (step.returnTo !== undefined && !Number.isInteger(step.returnTo)) ||
+      (step.name !== undefined && (typeof step.name !== 'string' || step.name.length > 80)) ||
+      (step.retries !== undefined &&
+        (!Number.isInteger(step.retries) || step.retries < 0 || step.retries > 5)) ||
+      typeof step.save !== 'boolean' ||
+      (step.isolated && !step.target.startsWith('new:')) ||
+      (step.observe !== undefined && typeof step.observe !== 'boolean') ||
+      (step.interactive !== undefined && typeof step.interactive !== 'boolean') ||
+      (step.observe && /^(new|step):/.test(step.target))
+    )
+      return issue('has invalid session or loop settings.')
+  }
+}

@@ -1,5 +1,5 @@
 import { harnessFor } from '@/lib/harness'
-import { Component, useEffect, useState, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemoryRouter, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { ArrowRight, Workflow, BookOpen, History, Layers3, Plug, Settings } from 'lucide-react'
 import type { BuddySnapshot } from '@shared/contracts'
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { OverlayView } from '@/components/overlay-view'
 import { PageHeading } from '@/components/ui/page-heading'
-import { WorkflowPage } from '@/components/workflow-page'
+import { WorkflowPage, type WorkflowView } from '@/components/workflow-page'
 import { MemoryPage } from '@/components/memory-page'
 import { SettingsPage } from '@/components/settings-page'
 import { TrackingNotice } from '@/components/tracking-notice'
@@ -65,6 +65,7 @@ export function App() {
 }
 
 function Dashboard() {
+  const workflowView = useRef<WorkflowView | null>(null)
   const { snapshot, failed } = useBuddySnapshot()
   const navigate = useNavigate()
 
@@ -144,7 +145,10 @@ function Dashboard() {
           <Routes>
             <Route path="/sessions" element={<SessionsPage snapshot={snapshot} />} />
             <Route path="/history" element={<HistoryPage snapshot={snapshot} />} />
-            <Route path="/workflows" element={<WorkflowPage snapshot={snapshot} />} />
+            <Route
+              path="/workflows"
+              element={<WorkflowPage snapshot={snapshot} view={workflowView} />}
+            />
             <Route path="/memory" element={<MemoryPage />} />
             <Route path="/integrations" element={<IntegrationsPage snapshot={snapshot} />} />
             <Route path="/settings" element={<SettingsPage snapshot={snapshot} />} />

@@ -71,11 +71,22 @@ export class WorkflowRuns {
   }
   command(op: WorkflowOperation, plan?: Workflow, options: RunOptions = {}) {
     if (op === 'start' || op === 'save') {
-      if (this.runners.size >= 50) throw new Error('Clear an old run first (50 saved runs).')
+      const draft = op === 'save'
+      const draftId = draft ? options.id : undefined
+      if (draftId !== undefined) {
+        if (this.runners.get(draftId)?.state?.phase !== 'draft')
+          throw Error('Choose an existing template to update.')
+      } else if (this.list().filter((row) => (row.phase === 'draft') === draft).length >= 50) {
+        throw Error(
+          draft
+            ? 'Delete an old template first (50 saved templates).'
+            : 'Clear an old run first (50 saved runs).',
+        )
+      }
       if (!plan || sensitive(JSON.stringify(plan)))
         throw new Error('Remove possible secrets from the workflow before saving.')
       const runner = this.create()
-      const state = runner.start(plan, op === 'save')
+      const state = runner.start(plan, draft, draftId)
       this.runners.set(state.id, runner)
       return state
     }

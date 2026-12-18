@@ -30,13 +30,13 @@ export function MemoryAgentAccess({
         <div className="mt-3 space-y-3 rounded-2xl border border-border bg-card p-4 text-sm">
           <h2 className="font-medium">One local MCP connection for all projects</h2>
           <p className="max-w-prose text-muted-foreground">
-            Connected agents can read current and future projects, including unconfirmed notes.
-            Retrieved text may go to the agent’s model provider. Capture stays separate for each
-            project.
+            MCP gives agents read-only access to all current and future projects, including
+            unconfirmed notes. Your agent may send retrieved text to its model provider.
           </p>
           <p className="max-w-prose">
-            Add the configuration to your agent’s MCP settings and restart the agent. Keep Buddy
-            running. Ask your agent to list projects or search a project by name.
+            Copying enables access for new and previously configured agents. Add the configuration
+            to each agent’s MCP settings, restart the agent and keep Buddy running. Ask it to list
+            projects or search a project by name.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={onCopy}>
@@ -81,8 +81,8 @@ export function MemoryProjectControls({
           <span className="block text-sm font-medium">Ask agents what to remember</span>
           <span id={`${id}-capture`} className="mt-1 block text-xs leading-5 text-muted-foreground">
             {project.capture
-              ? 'Claude Code and Codex can suggest one short note per turn. Review it here.'
-              : 'Off for this project. Enable to collect selected notes from Claude Code and Codex.'}
+              ? 'Claude Code and Codex can suggest one note per turn in this project. Review suggestions here.'
+              : 'Off for Claude Code and Codex sessions here. Workflow steps can still save suggestions to their selected project.'}
           </span>
         </span>
         <span className="relative inline-flex shrink-0">
@@ -132,7 +132,7 @@ export function MemoryProjectControls({
           <span>
             <span className="block font-medium">Keep unconfirmed handoffs</span>
             <span className="mt-1 block text-xs text-muted-foreground">
-              Confirmed memories stay until you forget them.
+              Confirm a note to keep it and make it available for automatic workflow recall.
             </span>
           </span>
           <Select
@@ -150,7 +150,7 @@ export function MemoryProjectControls({
         </label>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
-            Deletes saved memory and stops access for this project.
+            Deletes project memory. Workflow history stays on this Mac.
           </p>
           <Button size="sm" variant="danger" disabled={busy} onClick={onForget}>
             Forget project memory

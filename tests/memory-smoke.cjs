@@ -51,6 +51,32 @@ module.exports = async function memorySmoke({
       ),
     'workflow page',
   )
+  await click(dashboard, 'Add review loop')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.querySelector('[aria-label="Prompt for step 1"]') && document.body.textContent.includes('Step 1') && document.querySelector('[data-workflow-issue]')?.textContent.toLowerCase().includes('prompt')`,
+      ),
+    'focus the missing prompt before starting the review',
+  )
+  await click(dashboard, 'Save template')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.body.textContent.includes('Template saved') && !document.querySelector('fieldset').disabled`,
+      ),
+    'incomplete template stays editable',
+  )
+  const template = await js(dashboard, "window.buddy.workflow('status')")
+  assert.equal(template.phase, 'draft')
+  const seed = await js(
+    dashboard,
+    `window.buddy.memory.save({projectId:'${project.id}',title:'Memory search and review',body:'Use local indexes for search and review.',kind:'decision'})`,
+  )
+  await clickSelector(dashboard, '[aria-label="Include project memory"]')
+  await clickSelector(dashboard, '[aria-label="Suggest memories for step 1"]')
   await js(
     dashboard,
     `(()=>{const input=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Add local memory search to the session list.');input.dispatchEvent(new Event('input',{bubbles:true}));})()`,
@@ -63,7 +89,29 @@ module.exports = async function memorySmoke({
     toggle.click()
   })()`,
   )
-  await click(dashboard, 'Add review loop')
+  await clickSelector(dashboard, 'a[href="/integrations"]')
+  await until(() => js(dashboard, "!document.querySelector('[data-workflow-node]')"), 'left editor')
+  await clickSelector(dashboard, 'a[href="/workflows"]')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.querySelector('textarea')?.value.startsWith('Add local memory') && !document.querySelector('fieldset').disabled`,
+      ),
+    'unsaved edits survive navigation',
+  )
+  await clickSelector(dashboard, 'a[href="/history"]')
+  await clickSelector(dashboard, '.session-inspector a[href="/workflows"]')
+  await clickSelector(dashboard, 'dialog[open] button:first-child')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `!document.querySelector('dialog[open]') && document.querySelector('textarea')?.value.startsWith('Add local memory')`,
+      ),
+    'cancel replacing an unsaved workflow from history',
+  )
+  await clickSelector(dashboard, '[data-workflow-node="1"]')
   await until(
     () => js(dashboard, 'document.querySelectorAll("[data-workflow-node]").length===2'),
     'two connected steps',
@@ -94,17 +142,19 @@ module.exports = async function memorySmoke({
       id === 'codex'
         ? `#!/bin/sh
 input=$(cat)
+case "$input" in *"Use local indexes"*) ;; *) exit 2 ;; esac
 case "$input" in
   *"Missing test"*) test "$2" = resume || exit 1; reply=Fixed ;;
-  *"Add local memory search"*) reply=Implemented ;;
+  *"Add local memory search"*) reply='Implemented\\nBUDDY_MEMORY: The index stays on disk to support offline use.' ;;
   *) exit 1 ;;
 esac
 echo '{"type":"thread.started","thread_id":"${uuid}"}'
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"'"$reply"'"}}'
+printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"'"$reply"'"}}'
 echo '{"type":"turn.completed"}'
 `
         : `#!/bin/sh
 input=$(cat)
+case "$input" in *"Use local indexes"*) ;; *) exit 2 ;; esac
 case "$input" in
   *Fixed*) test "$5" = --resume || exit 1; reply="BUDDY_REVIEW: APPROVED" ;;
   *Implemented*) reply="BUDDY_REVIEW: FINDINGS\\nMissing test" ;;
@@ -123,6 +173,18 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
     toggle.click()
   })()`,
   )
+  await click(dashboard, 'Update template')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.body.textContent.includes('Template saved') && !document.querySelector('fieldset').disabled`,
+      ),
+    'updated template',
+  )
+  const savedPlan = await js(dashboard, "window.buddy.workflow('status')")
+  assert.equal(savedPlan.id, template.id)
+  assert.equal(savedPlan.plan.steps[1].interactive, false)
   await click(dashboard, 'Run workflow')
   await until(
     () =>
@@ -135,6 +197,13 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
   const run = await js(dashboard, `window.buddy.workflow('status')`)
   assert(!run.plan.steps[1].prompt.startsWith('/'))
   assert.equal(run.phase, 'complete', JSON.stringify(run))
+  assert.notEqual(run.id, template.id)
+  assert.equal(run.results[0].saved, true)
+  const notes = await js(
+    dashboard,
+    `window.buddy.memory.search({projectId:'${project.id}',query:'offline'})`,
+  )
+  assert.equal(notes.items[0].confirmed, false)
   assert.deepEqual(
     run.results.map((r) => r.index),
     [0, 1, 0, 1],
@@ -196,6 +265,10 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
         `document.querySelector('[data-workflow-node="2"]')?.textContent.includes('After 1, 2')`,
       ),
     'joined session',
+  )
+  await js(
+    dashboard,
+    `Promise.all([${JSON.stringify(seed.id)},${JSON.stringify(notes.items[0].id)}].map(id=>window.buddy.memory.forget({projectId:'${project.id}',id})))`,
   )
   await clickSelector(dashboard, 'a[href="/settings"]')
   await until(
@@ -426,7 +499,43 @@ printf '%s\\n' '{"type":"result","subtype":"success","session_id":"${uuid}","res
     join(artifacts, 'memory-handoff.png'),
     (await dashboard.webContents.capturePage()).toPNG(),
   )
+  await click(dashboard, 'All memories')
+  await js(
+    dashboard,
+    `(async()=>{for(let i=0;i<20;i++) await window.buddy.memory.save({projectId:'${project.id}',title:'Decision '+i,body:'Item '+i,kind:'decision'})})()`,
+  )
+  await clickSelector(dashboard, 'button[aria-label="Refresh memory"]')
+  await until(
+    () => js(dashboard, "document.querySelectorAll('[data-memory-id]').length===20"),
+    'full memory page',
+  )
+  await clickSelector(dashboard, 'nav[aria-label="Memory pages"] button:last-child')
+  await until(
+    () => js(dashboard, "document.querySelectorAll('[data-memory-id]').length===1"),
+    'last memory page',
+  )
+  await clickSelector(dashboard, '[data-memory-id]')
+  await until(
+    () => js(dashboard, `!!document.querySelector('section[aria-label="Memory details"]')`),
+    'last note',
+  )
+  await click(dashboard, 'Forget')
+  await until(() => js(dashboard, '!!document.querySelector("dialog[open]")'), 'forget last memory')
+  await clickSelector(dashboard, 'dialog button:last-child')
+  await until(
+    () => js(dashboard, "document.querySelectorAll('[data-memory-id]').length===20"),
+    'return to previous page',
+  )
   await js(dashboard, `window.buddy.memory.removeProject(${JSON.stringify(project.id)})`)
+  await clickSelector(dashboard, 'a[href="/workflows"]')
+  await until(
+    () =>
+      js(
+        dashboard,
+        `document.querySelector('[data-workflow-issue]')?.textContent.includes('project was removed') && !document.querySelector('[aria-label="Project"]').value`,
+      ),
+    'removed project requires explicit reconnection',
+  )
   await clickSelector(dashboard, 'a[href="/sessions"]')
   console.log(
     'PASS: project memory in Electron, SQLite worker, source-preserving edits, actual stdio MCP retrieval and revocation, deletion, light/dark rendering',

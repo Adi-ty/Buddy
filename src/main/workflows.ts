@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   activeWorkflow,
+  workflowIssue,
   sessionOwner,
   type StepProgress,
   type Workflow,
@@ -11,7 +12,6 @@ import { reviewVerdict } from './workflow-prompt'
 import {
   openWorkflowResult,
   WorkflowTurn,
-  validate,
   type Dependencies,
   type ResumeMode,
 } from './workflow-turn'
@@ -73,18 +73,23 @@ export class Workflows {
     }
   }
 
-  start(plan: Workflow, draft = false) {
+  start(plan: Workflow, draft = false, draftId?: string) {
     if (activeWorkflow(this.state)) throw Error('A workflow is already running.')
-    validate(plan)
+    const issue = workflowIssue(plan, draft)
+    if (issue) throw Error(issue.message)
+    plan = structuredClone(plan)
+    for (const step of plan.steps)
+      if (step.model !== undefined) step.model = step.model.trim() || undefined
     this.graph = graphFor(plan.steps)
     if (
+      !draft &&
       this.graph.issue &&
-      (draft || plan.steps.some((step) => step.after !== undefined || step.retries))
+      plan.steps.some((step) => step.after !== undefined || step.retries)
     )
       throw Error(this.graph.issue)
     this.stopping = false
     const state: WorkflowState = (this.state = {
-      id: randomUUID(),
+      id: draftId ?? randomUUID(),
       started: Date.now(),
       plan,
       index: 0,

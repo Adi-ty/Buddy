@@ -9,8 +9,6 @@ import {
   canLinkSession,
   sessionOwner,
   validSession,
-  workflowRoles,
-  type Workflow,
   type WorkflowState,
 } from '../shared/workflows'
 import { reviewVerdict, workflowPrompt } from './workflow-prompt'
@@ -57,51 +55,6 @@ export interface Dependencies {
   memory: Pick<MemoryService, 'call'>
   get: (id: string) => SessionRecord | null
   turn: (turn: Turn) => Promise<{ session: string; reply: string }>
-}
-export function validate(plan: Workflow) {
-  if (
-    !plan ||
-    (plan.name !== undefined && (typeof plan.name !== 'string' || plan.name.length > 80)) ||
-    (plan.minutes !== undefined &&
-      (!Number.isInteger(plan.minutes) || plan.minutes < 1 || plan.minutes > 240)) ||
-    typeof plan.projectId !== 'string' ||
-    typeof plan.recall !== 'boolean' ||
-    !Array.isArray(plan.steps) ||
-    !plan.steps.length ||
-    plan.steps.length > 100 ||
-    !Number.isInteger(plan.rounds) ||
-    plan.rounds < 1 ||
-    plan.rounds > 10
-  )
-    throw new Error('Choose a project, 1–100 steps and 1–10 rounds.')
-  for (const step of plan.steps) {
-    if (
-      !step ||
-      (step.isolated !== undefined && typeof step.isolated !== 'boolean') ||
-      (step.model !== undefined &&
-        (typeof step.model !== 'string' ||
-          !/^[a-zA-Z0-9][a-zA-Z0-9._:/@#-]{0,127}$/.test(step.model))) ||
-      (step.role !== undefined &&
-        (typeof step.role !== 'string' || !Object.hasOwn(workflowRoles, step.role))) ||
-      (step.repeat !== undefined && typeof step.repeat !== 'boolean') ||
-      (step.returnTo !== undefined && !Number.isInteger(step.returnTo)) ||
-      (step.name !== undefined && (typeof step.name !== 'string' || step.name.length > 80)) ||
-      (step.retries !== undefined &&
-        (!Number.isInteger(step.retries) || step.retries < 0 || step.retries > 5)) ||
-      typeof step.save !== 'boolean' ||
-      typeof step.target !== 'string' ||
-      step.target.length > 256 ||
-      (step.isolated && !step.target.startsWith('new:')) ||
-      typeof step.prompt !== 'string' ||
-      (step.observe !== undefined && typeof step.observe !== 'boolean') ||
-      (step.interactive !== undefined && typeof step.interactive !== 'boolean') ||
-      (step.observe && /^(new|step):/.test(step.target)) ||
-      (!step.observe && !step.prompt.trim()) ||
-      step.prompt.includes('\0') ||
-      step.prompt.length > 8000
-    )
-      throw new Error('Each step needs a session and a prompt of up to 8,000 characters.')
-  }
 }
 
 export class WorkflowTurn {
@@ -329,35 +282,24 @@ export class WorkflowTurn {
       this.event('Stopping workflow')
     }
   }
-  private targets(plan: Workflow, root: string, roots: string[]) {
-    const targets: Session[] = []
-    for (const [index, { target }] of plan.steps.entries()) {
-      const owner = sessionOwner(plan.steps, index)
-      if (owner === undefined) throw new Error('Choose an earlier step to resume.')
-      if (owner !== index) continue
-      if (target.startsWith('new:')) {
-        const agent = target.slice(4)
-        if (!isHarnessId(agent)) throw new Error('Choose a supported agent.')
-        targets[index] = { agent, cwd: root }
-      } else {
-        const record = this.deps.get(target)
-        if (
-          !record?.cwd ||
-          record.parentId ||
-          !validSession(record.harness, record.providerSessionId)
-        )
-          throw new Error('Choose a tracked main session with a valid ID.')
-        const cwd = realpathSync(record.cwd)
-        if (
-          !within(root, cwd) ||
-          roots.some((r) => r !== root && within(root, r) && within(r, cwd))
-        )
-          throw new Error('All sessions must belong to this project.')
-        targets[index] = { agent: record.harness, session: record.providerSessionId, cwd }
-      }
+  private target(target: string, root: string, roots: string[]): Session {
+    if (target.startsWith('new:')) {
+      const agent = target.slice(4)
+      if (!isHarnessId(agent)) throw new Error('Choose a supported agent.')
+      return { agent, cwd: root }
     }
-    for (const i of plan.steps.keys()) targets[i] = targets[sessionOwner(plan.steps, i)!]!
-    return targets
+    const record = this.deps.get(target)
+    if (
+      !record?.cwd ||
+      record.parentId ||
+      !validSession(record.harness, record.providerSessionId) ||
+      target !== record.harness + ':' + record.providerSessionId
+    )
+      throw new Error('Choose a tracked main session with a valid ID.')
+    const cwd = realpathSync(record.cwd)
+    if (!within(root, cwd) || roots.some((r) => r !== root && within(root, r) && within(r, cwd)))
+      throw new Error('All sessions must belong to this project.')
+    return { agent: record.harness, session: record.providerSessionId, cwd }
   }
   private async wait(target: Session, signal: AbortSignal, minutes: number, takeover = false) {
     if (!target.session) return
@@ -412,18 +354,19 @@ export class WorkflowTurn {
     const project = projects.find((p) => p.id === plan.projectId)
     if (!project || realpathSync(project.root) !== project.root)
       throw new Error('Choose an available local project.')
-    const targets = this.targets(
-      plan,
+    const owners = plan.steps.map((_, i) => {
+      const owner = sessionOwner(plan.steps, i)
+      if (owner === undefined) throw new Error('Choose an earlier step to resume.')
+      return owner
+    })
+    const owner = owners[state.index]!
+    const target = this.target(
+      plan.steps[owner]!.target,
       project.root,
       projects.map((p) => p.root),
     )
-    for (const [i, t] of targets.entries()) {
-      t.session =
-        state.sessions[i] ??
-        (i === state.index && state.recovery ? state.session : undefined) ??
-        t.session
-      if (t.session) this.deps.claim?.(t.agent + ':' + t.session)
-    }
+    target.session ??= state.sessions[owner] ?? (state.recovery ? state.session : undefined)
+    if (target.session) this.deps.claim?.(target.agent + ':' + target.session)
     const minutes = plan.minutes ?? 30
     const handoff = this.handoff
     if (sensitive(handoff))
@@ -435,8 +378,6 @@ export class WorkflowTurn {
     const step = plan.steps[index]!
     if (state.results.length >= 1000) throw new Error('Workflow reached the 1,000 turn limit.')
     signal.throwIfAborted()
-    const target = targets[index]!
-    const owner = sessionOwner(plan.steps, index)!
     if (plan.steps[owner]!.isolated) {
       const paths = state.worktrees!
       target.cwd = await workflowWorktree(
@@ -455,18 +396,18 @@ export class WorkflowTurn {
       if (state.sessions[index] === id) return
       if (
         !target.session &&
-        targets.some(
+        plan.steps.some(
           (other, i) =>
-            other !== target &&
-            other.agent === target.agent &&
-            (state.sessions[i] ?? other.session) === id,
+            owners[i] !== owner &&
+            (other.target === target.agent + ':' + id ||
+              (other.target === 'new:' + target.agent && state.sessions[i] === id)),
         )
       )
         throw Error('Agent returned a session already used by another step.')
       this.deps.claim?.(target.agent + ':' + id)
       target.session = state.session = id
-      targets.forEach((t, i) => {
-        if (t === target) state.sessions[i] = id
+      owners.forEach((other, i) => {
+        if (other === owner) state.sessions[i] = id
       })
       this.event('Linked ' + target.agent + ' ' + id)
     }
@@ -484,8 +425,6 @@ export class WorkflowTurn {
       const record = this.deps.get(key)
       // Missing hooks may leave no record at all. Reject any known scope conflict.
       checkSession(record, target.cwd, mode === 'watch')
-      if (targets.some((t) => t.agent === target.agent && t.session === sessionId))
-        throw new Error('This session is already linked to another step.')
       register(sessionId)
     } else if (target.session && (!state.recovery || state.sessions[index] || mode === 'accept'))
       register(target.session)

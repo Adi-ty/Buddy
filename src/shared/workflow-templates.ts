@@ -181,5 +181,11 @@ export function applyTemplate(plan: Workflow, key: keyof typeof templates): Work
     prompt: first.prompt || steps[0]!.prompt,
     role: first.observe ? undefined : (first.role ?? steps[0]!.role),
   }
+  if (key === 'Resume previous work' && first.target.startsWith('new:') && !first.prompt.trim()) {
+    steps[0].target = ''
+    steps[0].prompt = ''
+    steps[0].isolated = false
+    steps[0].model = undefined
+  }
   return { ...plan, name: plan.name || key, steps }
 }

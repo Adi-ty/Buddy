@@ -825,14 +825,16 @@ if (!app.requestSingleInstanceLock()) {
             await memory.refreshCapture()
             return
           case 'copyAgentConfig':
-            clipboard.writeText(
-              await memory.agentConfig(
-                value,
-                process.execPath,
-                join(mainDirectory, 'memory-mcp.js'),
-              ),
+            if (value !== 'all') throw new Error('Invalid memory scope.')
+            return memory.copyAgentConfig(
+              process.execPath,
+              join(mainDirectory, 'memory-mcp.js'),
+              (text) => {
+                clipboard.writeText(text)
+                if (clipboard.readText() !== text)
+                  throw new Error('Could not copy the MCP configuration. Try again.')
+              },
             )
-            return
           case 'revokeAgentAccess':
             return memory.revoke(value)
           default:

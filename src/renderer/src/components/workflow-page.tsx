@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
   ArrowRight,
@@ -18,6 +18,7 @@ import {
   canLinkSession,
   validSession,
   workflowRoles,
+  workflowIssue,
   sessionOwner,
   type Workflow,
   type WorkflowState,
@@ -28,6 +29,7 @@ import { graphFor, removeStep } from '@shared/workflow-graph'
 import { applyTemplate, templates } from '@shared/workflow-templates'
 import { Connections, WorkflowCanvas } from './workflow-graph'
 import { PageHeading } from './ui/page-heading'
+import { ConfirmDialog } from './ui/confirm-dialog'
 import { Button } from './ui/button'
 import { Select } from './ui/select'
 import { SessionAvatar } from './session-avatar'
@@ -57,10 +59,30 @@ function draft(projectId: string, source?: string): Workflow {
     ],
   }
 }
-export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
+export type WorkflowView = {
+  plan: Workflow
+  current: WorkflowState | null
+  selected: number
+}
+function hasEdits(plan: Workflow, current: WorkflowState | null) {
+  if (current) return current.phase === 'draft' && plan !== current.plan
+  return JSON.stringify(plan) !== JSON.stringify(draft(plan.projectId))
+}
+function projectFor(projects: MemoryProject[], session: SessionRecord) {
+  return projects
+    .filter((p) => belongs(p, session))
+    .sort((a, b) => b.root.length - a.root.length)[0]
+}
+export function WorkflowPage({
+  snapshot,
+  view,
+}: {
+  snapshot: BuddySnapshot
+  view: RefObject<WorkflowView | null>
+}) {
   const [selected, setSelected] = useState(0)
   const [log, setLog] = useState(false)
-  const source = useLocation().state?.source
+  const [source, setSource] = useState<string | undefined>(useLocation().state?.source)
   const sessions = [...snapshot.sessions, ...snapshot.history]
   const [projects, setProjects] = useState<MemoryProject[]>([])
   const [plan, setPlan] = useState<Workflow>(() => draft(''))
@@ -69,11 +91,33 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   const [sessionInput, setSessionInput] = useState('')
   const i = Math.min(selected, plan.steps.length - 1)
   const graph = graphFor(plan.steps)
-  const progress = current?.nodes?.[i]
+  const [discard, setDiscard] = useState<string>()
+  function startFromSession(list: MemoryProject[]) {
+    const session = sessions.find((s) => s.id === source)
+    if (!session) {
+      setError('This session is no longer tracked. Choose another session.')
+      return
+    }
+    const selected = projectFor(list, session)
+    const next = draft(selected?.id ?? '', session.id)
+    if (active(session)) {
+      next.steps[0]!.observe = true
+      next.steps[0]!.prompt = ''
+    }
+    setRun(null)
+    setPlan(next)
+    setSelected(0)
+    setError(
+      selected ? '' : 'Choose Add project and select ' + session.cwd + '. Capture can stay off.',
+    )
+  }
+  const template = current?.phase === 'draft' ? current : null
+  const execution = template ? null : current
+  const progress = execution?.nodes?.[i]
   const run =
-    current && progress && progress.phase !== 'waiting'
+    execution && progress && progress.phase !== 'waiting'
       ? {
-          ...current,
+          ...execution,
           index: i,
           session: undefined,
           agent: undefined,
@@ -83,7 +127,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           activity: undefined,
           ...progress,
         }
-      : current
+      : execution
   const linking = run && canLinkSession(run)
   const sessionId = linking ? sessionInput.trim() : undefined
   const linkReady = !!run?.agent && validSession(run.agent, sessionId)
@@ -98,13 +142,20 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       ?.scrollIntoView({ block: 'nearest', inline: 'center' })
   }, [i, graph.layers[i]])
   useEffect(() => {
-    if (current && (!progress || progress.phase === 'complete')) setSelected(current.index)
+    if (execution && (!progress || progress.phase === 'complete')) setSelected(execution.index)
   }, [current?.id, current?.index])
+  useEffect(() => {
+    if (!busy) view.current = { plan, current, selected: i }
+  }, [busy, plan, current, i, view])
   const running = activeWorkflow(current)
   const stepRunning = activeWorkflow(run)
   const project = projects.find((p) => p.id === plan.projectId)
   const available = project
-    ? sessions.filter((s) => belongs(project, s) && validSession(s.harness, s.providerSessionId))
+    ? sessions.filter(
+        (s) =>
+          projectFor(projects, s)?.id === project.id &&
+          validSession(s.harness, s.providerSessionId),
+      )
     : []
   const active = (s: SessionRecord) =>
     s.turnActive || s.status === 'working' || s.status === 'needs-attention'
@@ -156,11 +207,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
   }
   async function selectRun(id: string) {
     setLog(false)
+    setSource(undefined)
     setSelected(0)
     setError('')
     if (!id) {
       setRun(null)
-      setPlan(draft(plan.projectId))
+      setPlan(draft(project?.id ?? projects[0]?.id ?? ''))
       return
     }
     setBusy(true)
@@ -181,25 +233,31 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
     let live = true
     const load = async () => {
       try {
-        const [list, status, history] = await Promise.all([
+        const previous = view.current
+        const [list, history] = await Promise.all([
           window.buddy.memory.projects(),
-          source ? null : window.buddy.workflow('status'),
           window.buddy.runs(),
         ])
         if (!live) return
-        const session = sessions.find((s) => s.id === source)
-        const selected = session ? list.find((p) => belongs(p, session)) : list[0]
         setRuns(history)
         setProjects(list)
-        setRun(status)
-        const next = draft(selected?.id ?? '', session?.id)
-        if (session && active(session)) {
-          next.steps[0]!.observe = true
-          next.steps[0]!.prompt = ''
+        if (source && (!previous || !hasEdits(previous.plan, previous.current))) {
+          startFromSession(list)
+          return
         }
-        setPlan(status?.plan ?? next)
-        if (session && !selected && !status)
-          setError('Choose Add project and select ' + session.cwd + '. Capture can stay off.')
+        if (previous && (!previous.current || previous.current.phase === 'draft')) {
+          setPlan(previous.plan)
+          setSelected(previous.selected)
+          setRun(previous.current)
+          if (source) setDiscard('session')
+          return
+        }
+        const id = previous?.current?.id ?? history.find(activeWorkflow)?.id
+        const status = id ? await window.buddy.workflow('status', undefined, { id }) : null
+        if (!live) return
+        setRun(status)
+        setPlan(status?.plan ?? draft(list[0]?.id ?? ''))
+        setSelected(status?.index ?? 0)
       } catch {
         if (live) setError('Could not open workflows. Reopen this page to try again.')
       } finally {
@@ -210,7 +268,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
     return () => {
       live = false
     }
-  }, [source])
+  }, [])
   useEffect(() => {
     if (busy) return
     let pending = false
@@ -248,7 +306,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
         op,
         op === 'start' || op === 'save' ? plan : undefined,
         {
-          id: run?.id,
+          id: current?.id,
           sessionId: op === 'accept' || op === 'watch' ? sessionId : undefined,
           reply: op === 'accept' ? handoff : undefined,
           index: resultIndex === undefined ? run?.index : undefined,
@@ -258,9 +316,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       setRun(state)
       if (state) setPlan(state.plan)
       setRuns(await window.buddy.runs())
-      if (op === 'clear' && source) {
+      if (op === 'clear' && template) {
+        setSelected(0)
+        setPlan(draft(project?.id ?? ''))
+      } else if (op === 'clear' && source) {
         const session = sessions.find((s) => s.id === source)
-        if (session) setPlan(draft(projects.find((p) => belongs(p, session))?.id ?? '', source))
+        if (session) setPlan(draft(projectFor(projects, session)?.id ?? '', source))
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Workflow unavailable.')
@@ -291,37 +352,64 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
     setPlan({ ...plan, steps })
   }
   function useTemplate(key: keyof typeof templates) {
-    setPlan(applyTemplate(plan, key))
-    setSelected(key === 'Implement and review' ? 1 : 0)
+    const next = applyTemplate(plan, key)
+    setPlan(next)
+    setSelected(key === 'Implement and review' && !workflowIssue(next) ? 1 : 0)
     setError('')
   }
-  const needsObserver = plan.steps.some(
-    (step, index) =>
-      step.target && (step.interactive || step.observe) && !observerReady(stepAgent(index)),
-  )
-  const ready =
-    !!project &&
-    !graph.issue &&
-    plan.steps.every(
-      (step) =>
-        (step.observe || step.prompt.trim()) &&
-        step.target &&
-        (step.target.startsWith('new:') ||
-          step.target.startsWith('step:') ||
-          available.some((s) => s.id === step.target)),
-    )
-  function add(independent = false) {
+  const saveIssue = !project
+    ? {
+        message: plan.projectId
+          ? 'This project was removed. Choose a project to reconnect the workflow.'
+          : 'Choose or add a project to save or run this workflow.',
+        index: undefined,
+      }
+    : workflowIssue(plan, true)
+  function runIssue() {
+    const fields = saveIssue ?? workflowIssue(plan)
+    if (fields) return fields
+    if (graph.issue) return { message: graph.issue, index: undefined }
+    for (const [index, node] of plan.steps.entries()) {
+      const session = available.find((s) => s.id === node.target)
+      const issue = (reason: string) => ({ index, message: 'Step ' + (index + 1) + ' ' + reason })
+      if (!/^(new|step):/.test(node.target) && !session)
+        return issue('needs an available session in this project.')
+      if (node.observe && (!session || !active(session)))
+        return issue(
+          'has no active turn. Uncheck watch to send a prompt or choose an active session.',
+        )
+      const agent = harnessFor(snapshot, stepAgent(index))
+      if (!node.observe && (agent.installation === 'not-found' || agent.installation === 'broken'))
+        return issue(
+          'needs a working ' + agent.name + ' CLI. Check Integrations or choose another agent.',
+        )
+      if ((node.interactive || node.observe) && !observerReady(agent.id))
+        return issue(
+          'needs the ' +
+            agent.name +
+            ' observer. Install it in Integrations' +
+            (node.observe ? '.' : ' or turn off Open in Terminal.'),
+        )
+    }
+  }
+  const issue = !run && runIssue()
+  const dirty = hasEdits(plan, current)
+  const repeats = plan.rounds > 1 || [...graph.loops.values()].some((loop) => loop.path.includes(i))
+  const watchOnly = step.observe && !repeats
+  function add(mode: 'independent' | 'connected' | 'memory' = 'connected') {
+    const memory = mode === 'memory'
     setSelected(plan.steps.length)
     setPlan({
       ...plan,
       steps: [
         ...plan.steps,
         {
-          target: 'new:claude-code',
-          prompt: '',
-          save: false,
+          target: memory ? 'step:' + i : 'new:claude-code',
+          name: memory ? 'Summarize session' : undefined,
+          prompt: memory ? summarize : '',
+          save: memory,
           interactive: true,
-          after: independent ? [] : [i],
+          after: mode === 'independent' ? [] : [i],
         },
       ],
     })
@@ -364,7 +452,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 ? 'Session · ' + sessionId.slice(0, 8)
                 : node.target.startsWith('step:')
                   ? 'Step ' + (Number(node.target.slice(5)) + 1) + ' session'
-                  : (session?.name ?? (target ? 'New session' : 'Choose session'))}
+                  : (session?.name ??
+                    (target.startsWith('new:')
+                      ? 'New session'
+                      : target
+                        ? 'Unavailable session'
+                        : 'Choose session'))}
             </span>
           </span>
           <span className="font-mono text-[10px] text-muted-foreground">
@@ -389,11 +482,15 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
       <PageHeading title="Workflows" subtitle="Select a session to edit its prompt and handoff.">
         <div className="flex gap-2">
           {!run && (
-            <Button variant="outline" disabled={!ready || busy} onClick={() => void action('save')}>
-              Save template
+            <Button
+              variant="outline"
+              disabled={!!saveIssue || busy}
+              onClick={() => void action('save')}
+            >
+              {template ? 'Update template' : 'Save template'}
             </Button>
           )}
-          {run && run.phase !== 'draft' && (
+          {run && (
             <Button variant="outline" onClick={() => setLog(!log)}>
               <ListOrdered />
               {log ? 'Editor' : 'Run log'}
@@ -416,10 +513,10 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 void action('clear')
               }}
             >
-              {run.phase === 'draft' ? 'Delete template' : 'Clear run'}
+              Clear run
             </Button>
           ) : (
-            <Button disabled={!ready || busy || needsObserver} onClick={() => void action('start')}>
+            <Button disabled={!!issue || busy} onClick={() => void action('start')}>
               <Play />
               Run workflow
             </Button>
@@ -457,18 +554,40 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           <Select
             aria-label="Saved runs"
             disabled={busy}
-            value={run?.id ?? ''}
-            onChange={(e) => void selectRun(e.target.value)}
+            value={current?.id ?? ''}
+            onChange={(e) => (dirty ? setDiscard(e.target.value) : void selectRun(e.target.value))}
           >
             <option value="">New workflow</option>
-            {runs.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name && r.name + ' · '}
-                {new Date(r.started).toLocaleString()} · {r.id.slice(0, 5)} ·{' '}
-                {current?.id === r.id ? current.phase : r.phase}
-              </option>
-            ))}
+            {[true, false].map((isTemplate) => {
+              const group = runs.filter((r) => (r.phase === 'draft') === isTemplate)
+              return group.length ? (
+                <optgroup key={String(isTemplate)} label={isTemplate ? 'Templates' : 'Run history'}>
+                  {group.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name || 'Untitled'} · {new Date(r.started).toLocaleString()} ·{' '}
+                      {r.id.slice(0, 5)}
+                      {!isTemplate && ' · ' + r.phase}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null
+            })}
           </Select>
+          {template && (
+            <>
+              <span role="status" className="text-xs text-muted-foreground">
+                {dirty ? 'Unsaved changes' : 'Template saved'}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setDiscard('delete')}
+              >
+                Delete template
+              </Button>
+            </>
+          )}
           {run && (
             <Button
               disabled={busy}
@@ -492,23 +611,52 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
           )}
         </div>
       )}
-      {!run &&
-        project &&
-        plan.steps.some(
-          (step) =>
-            step.target &&
-            !/^(new|step):/.test(step.target) &&
-            !available.some((s) => s.id === step.target),
-        ) && (
-          <p className="mb-3 text-sm text-error">
-            Choose a session in this project for every unavailable step.
-          </p>
-        )}
-      {!run && needsObserver && (
-        <p className="mb-3 text-sm text-muted-foreground">
-          Install each agent’s observer in Integrations to track Terminal replies. To run a prompt
-          in the background, uncheck Open in Terminal on that step.
-        </p>
+      {discard !== undefined && (
+        <ConfirmDialog
+          title={discard === 'delete' ? 'Delete this template?' : 'Discard unsaved changes?'}
+          action={discard === 'delete' ? 'Delete template' : 'Discard changes'}
+          pending={busy}
+          onCancel={() => {
+            if (discard === 'session') setSource(undefined)
+            setDiscard(undefined)
+          }}
+          onConfirm={() => {
+            setDiscard(undefined)
+            if (discard === 'delete') void action('clear')
+            else if (discard === 'session') startFromSession(projects)
+            else void selectRun(discard)
+          }}
+        >
+          {discard === 'delete'
+            ? 'Saved runs will stay in history.'
+            : 'Cancel and save the template to keep these edits.'}
+        </ConfirmDialog>
+      )}
+      {issue && !busy && (
+        <div
+          data-workflow-issue
+          role="status"
+          className="mb-3 flex items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-xs leading-5"
+        >
+          <span>{issue.message}</span>
+          {issue.index !== undefined && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() => {
+                setSelected(issue.index!)
+                requestAnimationFrame(() =>
+                  document
+                    .querySelector<HTMLElement>('.workflow-inspector')
+                    ?.scrollIntoView({ block: 'nearest' }),
+                )
+              }}
+            >
+              Edit step {issue.index + 1}
+            </Button>
+          )}
+        </div>
       )}
       {error && (
         <p className="mb-4 text-sm text-error" role="alert">
@@ -540,7 +688,6 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 : run.phase}
           </span>{' '}
           · Round {run.round} of {plan.rounds} · Step {run.index + 1} of {plan.steps.length}
-          {run.phase === 'draft' && <span> · Choose Use as template to edit or run.</span>}
           {run.error && <span className="mt-2 block text-error">{run.error}</span>}
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
             {stepRunning && (
@@ -737,7 +884,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 aria-label="Project"
                 title={project?.root}
                 className="min-w-0 max-w-52 flex-1"
-                value={plan.projectId}
+                value={project?.id ?? ''}
                 onChange={(e) => {
                   setSelected(0)
                   setError('')
@@ -776,7 +923,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                     size="sm"
                     variant="ghost"
                     disabled={plan.steps.length >= 100}
-                    onClick={() => add(true)}
+                    onClick={() => add('independent')}
                   >
                     <Plus />
                     Independent session
@@ -804,11 +951,6 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 </div>
               )}
             </fieldset>
-            {!run && graph.issue && (
-              <p role="alert" className="mx-4 rounded-lg bg-card p-3 text-xs text-error">
-                {graph.issue}
-              </p>
-            )}
             {!run && new Set(graph.layers).size < plan.steps.length && (
               <p className="mx-4 text-xs text-muted-foreground">
                 Parallel sessions share files unless you choose separate Git worktrees.
@@ -832,12 +974,13 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   Project memory
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     {plan.recall
-                      ? 'Include confirmed notes from this project'
+                      ? 'Include matching confirmed notes in new prompts'
                       : 'Handoff only · MCP access is separate'}
                   </span>
                 </span>
                 <input
                   type="checkbox"
+                  aria-label="Include project memory"
                   checked={plan.recall}
                   onChange={(e) => setPlan({ ...plan, recall: e.target.checked })}
                 />
@@ -897,6 +1040,7 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                   const session = available.find((s) => s.id === target)
                   update(i, {
                     target,
+                    prompt: !i && session && !step.target && !step.prompt ? summarize : step.prompt,
                     model: undefined,
                     isolated: false,
                     observe: !graph.parents[i]!.length && !!session && !!active(session),
@@ -907,6 +1051,12 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
                 <option value="" disabled>
                   Choose a session
                 </option>
+                {step.target.startsWith('step:') &&
+                  !graph.ancestors[i]!.has(Number(step.target.slice(5))) && (
+                    <option value={step.target} disabled>
+                      Disconnected · Step {Number(step.target.slice(5)) + 1}
+                    </option>
+                  )}
                 <optgroup label="New session">
                   {snapshot.harnesses.map((h) => (
                     <option key={h.id} value={'new:' + h.id}>
@@ -967,13 +1117,14 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               <label className="flex gap-2">
                 <input
                   type="checkbox"
+                  disabled={!step.observe && !active(linked)}
                   checked={!!step.observe}
                   onChange={(e) => update(i, { observe: e.target.checked })}
                 />
-                Use current turn’s final reply without sending another prompt
+                Watch the current turn and use its final reply without sending a prompt
               </label>
             )}
-            {!step.observe && step.target && (
+            {!watchOnly && step.target && (
               <label className="block leading-5">
                 <input
                   type="checkbox"
@@ -992,25 +1143,29 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
               </label>
             )}
             <label className="block">
-              Prompt
+              {step.observe
+                ? watchOnly
+                  ? 'Watching the current turn'
+                  : 'Prompt for later turns'
+                : 'Prompt'}
               <textarea
                 aria-label={'Prompt for step ' + (i + 1)}
                 className="mt-2 block w-full resize-y rounded-lg border border-border bg-background p-3 leading-5"
                 rows={4}
                 placeholder={
-                  step.observe
+                  watchOnly
                     ? 'Waiting for the current turn'
                     : i
                       ? 'What should this agent do with the result?'
                       : 'Describe the work or request a handoff…'
                 }
                 maxLength={8000}
-                disabled={step.observe}
-                value={step.observe ? '' : step.prompt}
+                disabled={!!watchOnly}
+                value={watchOnly ? '' : step.prompt}
                 onChange={(e) => update(i, { prompt: e.target.value })}
               />
             </label>
-            {!step.observe && (
+            {!watchOnly && (
               <>
                 <label className="block">
                   Role
@@ -1058,17 +1213,29 @@ export function WorkflowPage({ snapshot }: { snapshot: BuddySnapshot }) {
             )}
             <label className="block border-t border-border pt-4">
               <span className="flex items-center justify-between font-medium">
-                Suggest memories
+                {watchOnly ? 'Save marked suggestions' : 'Suggest memories'}
                 <input
                   type="checkbox"
+                  aria-label={'Suggest memories for step ' + (i + 1)}
                   checked={step.save}
                   onChange={(e) => update(i, { save: e.target.checked })}
                 />
               </span>
               <span className="mt-2 block leading-5 text-muted-foreground">
-                Keep selected notes locally for review in Memory.
+                {step.observe
+                  ? 'Watching can save a BUDDY_MEMORY line already in the reply. Add a follow-up step in this session to ask for a suggestion.'
+                  : 'Ask this agent for a lasting project decision. Suggestions appear in Memory for review, even when capture is off.'}
+                {project?.capture &&
+                  (step.interactive || step.observe) &&
+                  stepAgent(i) !== 'opencode' &&
+                  ' Project capture also applies to tracked Terminal sessions.'}
               </span>
             </label>
+            {!run && step.observe && plan.steps.length < 100 && (
+              <Button size="sm" variant="outline" onClick={() => add('memory')}>
+                <Plus /> Add memory follow-up
+              </Button>
+            )}
             {!run && plan.steps.length > 1 && (
               <Button size="sm" variant="ghost" onClick={() => remove(i)}>
                 <Trash2 />

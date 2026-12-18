@@ -1361,3 +1361,39 @@ test('opening a saved result rejects a tracked session that lost its directory',
   )
   assert.equal(opened, false)
 })
+
+test('a completed source can disappear before a new agent runs, but reusing it requires tracking', async (t) => {
+  const { runner, plan, deps, calls } = fixture(t)
+  const turn = deps.turn
+  deps.turn = async (request) => {
+    const response = await turn(request)
+    deps.get = () => null
+    return response
+  }
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'failed')
+  assert.equal(state.index, 2)
+  assert.match(state.error, /tracked main session/)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].prompt, /ownership check/)
+})
+
+test('parallel sessions cannot be linked to the same new provider session', async (t) => {
+  const { runner, plan } = fixture(t)
+  plan.steps = [task('A', []), task('B', [])]
+  const state = runner.start(plan)
+  assert.equal(await finish(state), 'failed')
+  assert.match(state.error, /already used/)
+  assert.equal(state.results.length, 1)
+})
+
+test('a second review cannot turn an earlier review gate into a fixer and bypass its verdict', (t) => {
+  const { runner, plan } = fixture(t)
+  plan.steps = [
+    task('Implement', []),
+    task('Review', [0], { retries: 1, returnTo: 0 }),
+    task('Second review', [1], { retries: 1, returnTo: 1 }),
+    task('Release', [2]),
+  ]
+  assert.throws(() => runner.start(plan), /review.*step 2/i)
+})

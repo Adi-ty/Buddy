@@ -203,11 +203,28 @@ export class MemoryService {
     this.configQueue = operation
     return operation
   }
-  async agentConfig(projectId: unknown, executable: string, script: string): Promise<string> {
-    const credential = await this.call('grantAgent', projectId)
-    // Grant file is readable only by this OS user. It is never included in
-    // renderer snapshots, copied config, logs or the process argument list.
-    const config = join(this.profile, 'memory', `agent-${credential.projectId}.json`)
+  async copyAgentConfig(
+    executable: string,
+    script: string,
+    copy: (text: string) => void,
+  ): Promise<void> {
+    const config = join(this.profile, 'memory', 'agent-all.json')
+    copy(
+      JSON.stringify(
+        {
+          mcpServers: {
+            'buddy-memory': {
+              command: executable,
+              args: [script, config],
+              env: { ELECTRON_RUN_AS_NODE: '1' },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    const credential = await this.call('grantAgent', 'all')
     const temporary = config + '.' + randomUUID()
     try {
       writeFileSync(
@@ -227,19 +244,6 @@ export class MemoryService {
         'Could not save the agent credential. Access revoked. Check storage and reconnect.',
       )
     }
-    return JSON.stringify(
-      {
-        mcpServers: {
-          'buddy-memory': {
-            command: executable,
-            args: [script, config],
-            env: { ELECTRON_RUN_AS_NODE: '1' },
-          },
-        },
-      },
-      null,
-      2,
-    )
   }
   async revoke(projectId: unknown): Promise<void> {
     await this.call('revokeAgent', projectId)

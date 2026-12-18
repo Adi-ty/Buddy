@@ -67,11 +67,35 @@ test('worker serializes opt in, capture and pause; restart retains data and revo
       .result,
     false,
   )
-  const configPath = join(dir, 'memory', 'agent-' + project.id + '.json')
+  const configPath = join(dir, 'memory', 'agent-all.json')
+  const copyConfig = (write) => service.copyAgentConfig('buddy', 'script', write)
+  const failCopy = () => {
+    throw new Error('Clipboard unavailable')
+  }
   mkdirSync(configPath)
-  await assert.rejects(service.agentConfig(project.id, 'buddy', 'script'), /Access revoked/)
-  assert.equal((await service.call('projects'))[0].agentAccess, false)
+  await assert.rejects(
+    copyConfig(() => {}),
+    /Access revoked/,
+  )
+  assert.equal(await service.call('globalAccess'), false)
   rmSync(configPath, { recursive: true })
+  await copyConfig((text) => {
+    assert.equal(JSON.parse(text).mcpServers['buddy-memory'].args[1], configPath)
+    assert(!text.includes('token'))
+  })
+  const savedConfig = readFileSync(configPath, 'utf8')
+  await assert.rejects(copyConfig(failCopy), /Clipboard/)
+  assert.equal(readFileSync(configPath, 'utf8'), savedConfig)
+  const globalRequest = {
+    operation: 'agent',
+    value: { credential: JSON.parse(savedConfig).credential, name: 'list_memory_projects' },
+  }
+  assert.equal((await send(connection.socket, globalRequest)).result.length, 1)
+  await service.revoke('all')
+  await assert.rejects(copyConfig(failCopy), /Clipboard/)
+  assert.equal(await service.call('globalAccess'), false)
+  assert.equal(existsSync(configPath), false)
+  assert((await send(connection.socket, globalRequest)).error)
   const grant = await service.call('grantAgent', project.id)
   const request = {
     operation: 'agent',
